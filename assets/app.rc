@@ -1,0 +1,25 @@
+#pragma code_page(65001)
+#include <windows.h>
+1 ICON "assets/app.ico"
+1 RT_MANIFEST "assets/app.manifest"
+
+100 DIALOGEX 0, 0, 300, 225
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_CAPTION | WS_SYSMENU
+CAPTION "添加动作 · Quicker RS"
+FONT 10, "Microsoft YaHei UI"
+BEGIN
+    LTEXT "名称", -1, 12, 10, 156, 12
+    EDITTEXT 101, 12, 24, 168, 16, ES_AUTOHSCROLL
+    LTEXT "动作类型", -1, 190, 10, 96, 12
+    COMBOBOX 102, 190, 24, 98, 85, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "程序、文件、目录或网址", 103, 12, 50, 276, 12
+    EDITTEXT 104, 12, 65, 276, 56, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL
+    LTEXT "仅在此进程显示（留空为全局）", -1, 12, 131, 151, 12
+    EDITTEXT 105, 12, 146, 144, 16, ES_AUTOHSCROLL
+    LTEXT "搜索别名（可选）", -1, 166, 131, 122, 12
+    EDITTEXT 106, 166, 146, 122, 16, ES_AUTOHSCROLL
+    LTEXT "进程名示例   notepad.exe", -1, 12, 168, 276, 12
+    PUSHBUTTON "删除", 107, 12, 194, 50, 19
+    PUSHBUTTON "取消", IDCANCEL, 175, 194, 53, 19
+    DEFPUSHBUTTON "保存", IDOK, 235, 194, 53, 19
+END

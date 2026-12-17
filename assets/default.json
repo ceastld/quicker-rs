@@ -1,0 +1,26 @@
+{
+  "hotkey": "Ctrl+Alt+Space",
+  "middle_click": false,
+  "actions": [
+    { "name": "复制", "kind": "keys", "value": "Ctrl+C", "alias": "copy fuzhi fz" },
+    { "name": "粘贴", "kind": "keys", "value": "Ctrl+V", "alias": "paste zhantie zt" },
+    { "name": "剪切", "kind": "keys", "value": "Ctrl+X", "alias": "cut jianqie jq" },
+    { "name": "撤销", "kind": "keys", "value": "Ctrl+Z", "alias": "undo chexiao cx" },
+    { "name": "截图", "kind": "keys", "value": "Win+Shift+S", "alias": "screen capture jietu jt" },
+    { "name": "剪贴板", "kind": "keys", "value": "Win+V", "alias": "clipboard jiantieban jtb" },
+    { "name": "显示桌面", "kind": "keys", "value": "Win+D", "alias": "desktop zhuomian zm" },
+    { "name": "任务管理器", "kind": "keys", "value": "Ctrl+Shift+Esc", "alias": "task manager renwu rwglq" },
+    { "name": "文件管理", "kind": "open", "value": "explorer.exe", "alias": "folder wenjian wj" },
+    { "name": "记事本", "kind": "open", "value": "notepad.exe", "alias": "note jishiben jsb" },
+    { "name": "计算器", "kind": "open", "value": "calc.exe", "alias": "calculator jisuanqi jsq" },
+    { "name": "系统设置", "kind": "open", "value": "ms-settings:", "alias": "settings shezhi sz" },
+    { "name": "全选", "kind": "keys", "value": "Ctrl+A", "alias": "select quanxuan qx" },
+    { "name": "查找", "kind": "keys", "value": "Ctrl+F", "alias": "find chazhao cz" },
+    { "name": "保存", "kind": "keys", "value": "Ctrl+S", "alias": "save baocun bc" },
+    { "name": "重做", "kind": "keys", "value": "Ctrl+Y", "alias": "redo chongzuo" },
+    { "name": "新建标签", "kind": "keys", "value": "Ctrl+T", "alias": "new tab xinjian" },
+    { "name": "恢复标签", "kind": "keys", "value": "Ctrl+Shift+T", "alias": "restore tab huifu" },
+    { "name": "上个标签", "kind": "keys", "value": "Ctrl+Shift+Tab", "alias": "previous tab shangge" },
+    { "name": "下个标签", "kind": "keys", "value": "Ctrl+Tab", "alias": "next tab xiage" }
+  ]
+}

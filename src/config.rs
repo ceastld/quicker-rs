@@ -1,0 +1,216 @@
+use crate::keys;
+use serde::{Deserialize, Serialize};
+use std::{fs, io::Write, path::PathBuf};
+
+pub const DEFAULT: &str = include_str!("../assets/default.json");
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Open,
+    Keys,
+    Text,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Action {
+    pub name: String,
+    pub kind: Kind,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub alias: String,
+}
+
+impl Action {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() || self.value.is_empty() || self.value.contains('\0') {
+            return Err("请填写名称和动作内容".into());
+        }
+        if [&self.name, &self.alias, &self.app, &self.value]
+            .iter()
+            .any(|s| s.encode_utf16().count() > 4096 || s.contains('\0'))
+        {
+            return Err("单项内容不能超过 4096 个 UTF-16 单元或包含空字符".into());
+        }
+        match self.kind {
+            Kind::Open if self.value.trim().is_empty() || self.value.contains(['\n', '\r']) => {
+                Err("请填写单行路径或网址".into())
+            }
+            Kind::Keys => keys::parse(&self.value).map(|_| ()),
+            _ => Ok(()),
+        }
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        self.name.to_lowercase().contains(query)
+            || self.alias.to_lowercase().contains(query)
+            || (self.kind != Kind::Text && self.value.to_lowercase().contains(query))
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub hotkey: String,
+    #[serde(default)]
+    pub middle_click: bool,
+    pub actions: Vec<Action>,
+}
+
+impl Config {
+    pub fn parse(source: &str) -> Result<Self, String> {
+        let cfg: Self = serde_json::from_str(source.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("配置错误 · {e}"))?;
+        if keys::parse(&cfg.hotkey)?.modifiers == 0 {
+            return Err("全局热键需要至少一个修饰键".into());
+        }
+        for (i, action) in cfg.actions.iter().enumerate() {
+            action
+                .validate()
+                .map_err(|e| format!("第 {} 个动作 · {e}", i + 1))?;
+        }
+        Ok(cfg)
+    }
+
+    // 进程专属动作排在全局动作之前，保持各组内的配置顺序。
+    pub fn indices(&self, app: &str, query: &str) -> Vec<usize> {
+        let query = query.to_lowercase();
+        let mut local = vec![];
+        let mut global = vec![];
+        for (i, action) in self.actions.iter().enumerate() {
+            if action.matches(&query) {
+                if action.app.is_empty() {
+                    global.push(i);
+                } else if action.app.eq_ignore_ascii_case(app) {
+                    local.push(i);
+                }
+            }
+        }
+        local.extend(global);
+        local
+    }
+}
+
+pub struct Store {
+    pub path: PathBuf,
+    pub config: Config,
+}
+
+impl Store {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            config: Config::parse(DEFAULT).expect("默认配置无效"),
+        }
+    }
+
+    pub fn reload(&mut self) -> Result<(), String> {
+        let read = || fs::read_to_string(&self.path).map_err(|e| format!("读取配置失败 · {e}"));
+        if !self.path.exists() {
+            fs::create_dir_all(self.path.parent().unwrap()).map_err(|e| e.to_string())?;
+            self.write(&self.config, true)?;
+        }
+        self.config = Config::parse(&read()?)?;
+        Ok(())
+    }
+
+    fn write(&self, config: &Config, create: bool) -> Result<(), String> {
+        let save = || -> std::io::Result<()> {
+            let mut file = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
+            serde_json::to_writer_pretty(&mut file, config)?;
+            writeln!(file)?;
+            file.as_file().sync_all()?;
+            if create {
+                file.persist_noclobber(&self.path)?;
+            } else {
+                file.persist(&self.path)?;
+            }
+            Ok(())
+        };
+        save().map_err(|e| format!("写入配置失败 · {e}"))
+    }
+
+    pub fn change(&mut self, index: Option<usize>, action: Option<Action>) -> Result<(), String> {
+        if index.is_some_and(|i| i >= self.config.actions.len()) {
+            return Err("动作已不存在，请重新呼出面板".into());
+        }
+        if let Some(a) = &action {
+            a.validate()?;
+        }
+        let mut next = self.config.clone();
+        match (index, action) {
+            (Some(i), Some(a)) => next.actions[i] = a,
+            (Some(i), None) => {
+                next.actions.remove(i);
+            }
+            (None, Some(a)) => next.actions.insert(0, a),
+            (None, None) => return Ok(()),
+        }
+        let current = fs::read_to_string(&self.path).map_err(|e| e.to_string())?;
+        if Config::parse(&current)? != self.config {
+            return Err("配置已被外部修改，请重新呼出后再编辑".into());
+        }
+        self.write(&next, false)?;
+        self.config = next;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn context_and_filter() {
+        let mut cfg = Config::parse(DEFAULT).unwrap();
+        let mut local = cfg.actions[0].clone();
+        local.app = "APP.exe".into();
+        let last = cfg.actions.len();
+        cfg.actions.push(local);
+        assert_eq!(cfg.indices("app.exe", "FZ"), [last, 0]);
+        assert_eq!(cfg.indices("other.exe", "复制"), [0]);
+        assert_eq!(cfg.indices("", "jsq"), [10]);
+    }
+
+    #[test]
+    fn invalid_edits_never_destroy_good_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::new(dir.path().join("test.json"));
+        s.reload().unwrap();
+        let mut a = s.config.actions[0].clone();
+        a.name = "新动作".into();
+        s.change(None, Some(a.clone())).unwrap();
+        s.reload().unwrap();
+        assert_eq!(s.config.actions[0], a);
+        fs::write(&s.path, "broken").unwrap();
+        assert!(s.reload().is_err());
+        assert!(s.change(Some(0), None).is_err());
+        assert_eq!(s.config.actions[0], a);
+        assert_eq!(fs::read_to_string(&s.path).unwrap(), "broken");
+    }
+
+    #[test]
+    fn rejects_unmodified_global_keys() {
+        assert!(Config::parse(&DEFAULT.replace("Ctrl+Alt+Space", "A")).is_err());
+    }
+
+    #[test]
+    fn avoids_overwriting_external_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::new(dir.path().join("actions.json"));
+        store.reload().unwrap();
+        let external = DEFAULT.replace("复制", "复制内容");
+        fs::write(&store.path, &external).unwrap();
+        assert!(store.change(Some(0), None).is_err());
+        assert_eq!(fs::read_to_string(&store.path).unwrap(), external);
+        store.reload().unwrap();
+        store.change(Some(0), None).unwrap();
+        store.reload().unwrap();
+        assert_eq!(store.config.actions[0].name, "粘贴");
+    }
+}
