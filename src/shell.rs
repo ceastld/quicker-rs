@@ -12,7 +12,10 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::*,
-        System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Threading::{CreateEventW, SetEvent, WaitForSingleObject},
+        },
         UI::{
             Input::{KeyboardAndMouse::*, *},
             Shell::*,
@@ -38,7 +41,8 @@ pub struct Instance(HANDLE);
 impl Instance {
     pub fn acquire() -> Option<Self> {
         unsafe {
-            let handle = CreateMutexW(null(), 0, w!("Local\\QuickerRS.01"));
+            // 命名事件同时标记单实例与就绪状态。GPUI 初始化显卡时可能还没有 HWND。
+            let handle = CreateEventW(null(), 1, 0, w!("Local\\QuickerRS.Ready.01"));
             if handle.is_null() {
                 return None;
             }
@@ -46,7 +50,10 @@ impl Instance {
             if GetLastError() != ERROR_ALREADY_EXISTS {
                 return Some(instance);
             }
-            let hwnd = FindWindowW(null(), w!("Quicker RS"));
+            if WaitForSingleObject(handle, 5000) != WAIT_OBJECT_0 {
+                return None;
+            }
+            let hwnd = FindWindowW(w!("Zed::Window"), w!("Quicker RS"));
             if !hwnd.is_null() {
                 let mut pid = 0;
                 GetWindowThreadProcessId(hwnd, &mut pid);
@@ -54,6 +61,12 @@ impl Instance {
                 PostMessageW(hwnd, SHOW, 0, 0);
             }
             None
+        }
+    }
+
+    pub fn ready(&self) {
+        unsafe {
+            SetEvent(self.0);
         }
     }
 }

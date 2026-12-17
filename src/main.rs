@@ -33,7 +33,7 @@ enum Event {
 }
 
 fn main() {
-    let Some(_instance) = shell::Instance::acquire() else {
+    let Some(instance) = shell::Instance::acquire() else {
         return;
     };
     let Some(dir) = env::var_os("APPDATA") else {
@@ -45,14 +45,19 @@ fn main() {
     Application::new()
         .with_assets(icons::Icons)
         .run(move |cx: &mut App| {
-            if let Err(error) = start(cx, Store::new(path), background) {
+            if let Err(error) = start(cx, Store::new(path), background, instance) {
                 desktop::alert(&error);
                 cx.quit();
             }
         });
 }
 
-fn start(cx: &mut App, mut store: Store, background: bool) -> Result<(), String> {
+fn start(
+    cx: &mut App,
+    mut store: Store,
+    background: bool,
+    instance: shell::Instance,
+) -> Result<(), String> {
     let mut target = Target::current();
     let bounds = Bounds::centered(None, size(px(WIDTH as f32), px(HEIGHT as f32)), cx);
     let panel = cx
@@ -93,6 +98,7 @@ fn start(cx: &mut App, mut store: Store, background: bool) -> Result<(), String>
     }
 
     cx.spawn(async move |cx| {
+        instance.ready();
         let mut editing = false;
         while let Ok(event) = rx.recv().await {
             if editing && !matches!(event, Event::Edited(..) | Event::Quit) {

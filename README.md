@@ -55,6 +55,8 @@ cargo build --release --locked
 .\target\release\quicker-rs.exe
 ```
 
+如果机器上有多套 Rust，先用 `cargo -V` 检查版本。旧版 Cargo 在 PATH 中靠前时，可用 `rustup run stable cargo build --release --locked` 指定 rustup 安装的工具链。
+
 检查改动可运行以下命令。
 
 ```powershell
