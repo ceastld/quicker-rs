@@ -10,6 +10,7 @@ pub enum Kind {
     Open,
     Keys,
     Text,
+    Flow,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -40,6 +41,12 @@ impl Action {
                 Err("请填写单行路径或网址".into())
             }
             Kind::Keys => keys::parse(&self.value).map(|_| ()),
+            Kind::Flow
+                if !std::path::Path::new(&self.value).is_absolute()
+                    || !self.value.to_ascii_lowercase().ends_with(".json") =>
+            {
+                Err("请填写组合动作 JSON 文件的绝对路径".into())
+            }
             _ => Ok(()),
         }
     }

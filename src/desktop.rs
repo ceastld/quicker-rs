@@ -89,6 +89,13 @@ impl Target {
     fn valid(&self) -> bool {
         self.pid != 0 && pid(self.hwnd as HWND) == self.pid
     }
+    pub fn active(&self) -> bool {
+        self.valid() && focused(self.hwnd as HWND)
+    }
+
+    pub fn owns(&self, window: HWND) -> bool {
+        self.pid != 0 && self.pid == pid(window)
+    }
 
     pub fn restore(&self) {
         if self.valid() {
@@ -103,6 +110,7 @@ impl Target {
             Kind::Open => return open(action.value.trim()),
             Kind::Text => keys::text(&action.value),
             Kind::Keys => keys::shortcut(keys::parse(&action.value)?),
+            Kind::Flow => return Err("组合动作需要执行引擎".into()),
         };
         // 给 Windows 留出恢复焦点和释放呼出热键的时间。绝不强制释放用户按住的键。
         for _ in 0..50 {

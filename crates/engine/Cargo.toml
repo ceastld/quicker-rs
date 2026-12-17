@@ -1,0 +1,21 @@
+[package]
+name = "quicker-engine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+description = "Quicker 组合动作执行引擎和离线命令行"
+publish = false
+
+[[bin]]
+name = "qk-run"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+fancy-regex = "0.19"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"

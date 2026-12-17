@@ -44,6 +44,7 @@ fn kind(hwnd: HWND) -> Kind {
     match unsafe { SendDlgItemMessageW(hwnd, KIND, CB_GETCURSEL, 0, 0) } {
         1 => Kind::Keys,
         2 => Kind::Text,
+        3 => Kind::Flow,
         _ => Kind::Open,
     }
 }
@@ -53,6 +54,7 @@ fn hint(hwnd: HWND) {
         Kind::Open => w!("程序、文件、目录或网址（不含命令行参数）"),
         Kind::Keys => w!("按键组合，例如 Ctrl+Shift+S"),
         Kind::Text => w!("输入到原窗口的文字（换行将发送回车）"),
+        Kind::Flow => w!("可信的 Quicker 组合动作 JSON 文件绝对路径"),
     };
     unsafe {
         SetDlgItemTextW(hwnd, HINT, label);
@@ -61,7 +63,7 @@ fn hint(hwnd: HWND) {
 
 fn init(hwnd: HWND, dialog: &Dialog) {
     unsafe {
-        for label in ["打开", "快捷键", "文本"] {
+        for label in ["打开", "快捷键", "文本", "组合动作"] {
             SendDlgItemMessageW(hwnd, KIND, CB_ADDSTRING, 0, wide(label).as_ptr() as isize);
         }
         let mut selected = 0;
@@ -71,6 +73,7 @@ fn init(hwnd: HWND, dialog: &Dialog) {
                 Kind::Open => 0,
                 Kind::Keys => 1,
                 Kind::Text => 2,
+                Kind::Flow => 3,
             };
             for (id, value) in [
                 (NAME, &a.name),

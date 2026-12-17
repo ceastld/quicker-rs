@@ -1,0 +1,181 @@
+//! 将 Quicker 组合动作 JSON 编译为可复用的程序。系统输入输出由调用方提供。
+mod expr;
+mod model;
+mod runtime;
+mod steps;
+mod value;
+
+pub use model::Program;
+pub use runtime::Engine;
+use serde::Serialize;
+pub use serde_json::{Map, Value};
+use std::{
+    fmt,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
+pub type Values = Map<String, Value>;
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Error {
+    pub code: &'static str,
+    pub message: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub scope: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub runner: String,
+}
+
+impl Error {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            scope: String::new(),
+            path: String::new(),
+            runner: String::new(),
+        }
+    }
+    pub fn step(message: impl Into<String>) -> Self {
+        Self::new("STEP_FAILED", message)
+    }
+    pub(crate) fn invalid(message: impl Into<String>) -> Self {
+        Self::new("INVALID_ACTION", message)
+    }
+    fn at(mut self, scope: &str, path: &str, runner: &str) -> Self {
+        if self.path.is_empty() {
+            self.scope = scope.to_owned();
+            self.path = path.to_owned();
+            self.runner = runner.to_owned();
+        }
+        self
+    }
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.path.is_empty() {
+            write!(f, "{} {} [{}] ", self.scope, self.path, self.runner)?;
+        }
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for Error {}
+
+#[derive(Clone)]
+pub struct Options {
+    pub inputs: Values,
+    pub param: String,
+    pub max_steps: usize,
+    pub max_depth: usize,
+    pub timeout: Duration,
+    pub cancel: Arc<AtomicBool>,
+    pub trace: bool,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            inputs: Values::new(),
+            param: String::new(),
+            max_steps: 100_000,
+            max_depth: 32,
+            timeout: Duration::from_secs(30),
+            cancel: Arc::default(),
+            trace: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Event {
+    Clipboard {
+        text: String,
+    },
+    #[serde(rename = "output")]
+    Text {
+        text: String,
+        #[serde(skip)]
+        method: String,
+    },
+    Notify {
+        title: String,
+        message: String,
+        #[serde(rename = "type")]
+        level: String,
+    },
+    Log {
+        message: String,
+    },
+    OpenUrl {
+        url: String,
+    },
+    SendKeys {
+        keys: String,
+    },
+}
+
+#[derive(Debug, Serialize)]
+pub struct Trace {
+    pub step: usize,
+    pub depth: usize,
+    pub scope: String,
+    pub path: String,
+    pub runner: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub return_value: Value,
+    pub outputs: Values,
+    pub variables: Values,
+    pub events: Vec<Event>,
+    pub steps: usize,
+    pub warnings: Vec<Error>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trace: Vec<Trace>,
+}
+
+/// 引擎不直接访问系统。宿主可拒绝读写，默认不提供目录和文件能力。
+pub trait Host {
+    fn clipboard(&mut self) -> Result<String> {
+        Err(Error::step("没有提供剪贴板文本"))
+    }
+    fn selection(&mut self) -> Result<String> {
+        Err(Error::step("没有提供选中文本"))
+    }
+    fn emit(&mut self, event: &Event) -> Result<()>;
+    fn files(&mut self, _path: &str, _pattern: &str) -> Result<Vec<String>> {
+        Err(Error::new("PERMISSION", "宿主未开放目录读取"))
+    }
+    fn file_info(&mut self, _path: &str) -> Result<Values> {
+        Err(Error::new("PERMISSION", "宿主未开放文件读取"))
+    }
+}
+
+#[derive(Default)]
+pub struct MemoryHost {
+    pub clipboard: Option<String>,
+    pub selection: Option<String>,
+}
+impl Host for MemoryHost {
+    fn clipboard(&mut self) -> Result<String> {
+        self.clipboard
+            .clone()
+            .ok_or_else(|| Error::step("没有提供剪贴板文本"))
+    }
+    fn selection(&mut self) -> Result<String> {
+        self.selection
+            .clone()
+            .ok_or_else(|| Error::step("没有提供选中文本"))
+    }
+    fn emit(&mut self, event: &Event) -> Result<()> {
+        if let Event::Clipboard { text } = event {
+            self.clipboard = Some(text.clone());
+        }
+        Ok(())
+    }
+}

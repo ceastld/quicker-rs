@@ -4,6 +4,7 @@ mod account;
 mod config;
 mod desktop;
 mod editor;
+mod flow;
 mod icons;
 mod keys;
 mod next;
@@ -41,6 +42,7 @@ enum Event {
     Quit,
     Config,
     Run(Action, bool),
+    Flow(String),
     Edit(Slot),
     Edited(Slot, Result<Edit, String>),
     Account,
@@ -186,6 +188,25 @@ fn start(
                     }
                     continue;
                 }
+                Event::Flow(id) => {
+                    if !visible || !desktop::focused(hwnd) {
+                        continue;
+                    }
+                    let Some(state) = &next else {
+                        continue;
+                    };
+                    let engine = state.library.engine.clone();
+                    target.restore();
+                    desktop::hide(hwnd);
+                    let owner = hwnd as isize;
+                    let original = target.clone();
+                    thread::spawn(move || {
+                        if let Err(e) = flow::run(&engine, &id, original, owner) {
+                            desktop::alert(&e.to_string());
+                        }
+                    });
+                    continue;
+                }
                 Event::Run(action, from_next) => {
                     if !visible {
                         continue;
@@ -198,7 +219,14 @@ fn start(
                     }
                     desktop::hide(hwnd);
                     let original = target.clone();
+                    let owner = hwnd as isize;
                     thread::spawn(move || {
+                        if action.kind == Kind::Flow {
+                            if let Err(e) = flow::run_file(&action.value, original, owner) {
+                                desktop::alert(&e.to_string());
+                            }
+                            return;
+                        }
                         if from_next && action.kind == Kind::Open && !desktop::confirm_open(&action)
                         {
                             return;

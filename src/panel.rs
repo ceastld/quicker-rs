@@ -30,6 +30,7 @@ enum Source {
 struct Card<'a> {
     name: &'a str,
     action: Option<&'a Action>,
+    flow: Option<&'a str>,
     edit: Slot,
     bound: bool,
     hint: String,
@@ -37,6 +38,9 @@ struct Card<'a> {
 
 impl Card<'_> {
     fn run(&self) -> Event {
+        if let Some(id) = self.flow {
+            return Event::Flow(id.into());
+        }
         match self.action {
             Some(action) => Event::Run(
                 action.clone(),
@@ -152,9 +156,10 @@ impl Panel {
             let remote = &library.actions[index];
             let bound = self.config.bindings.get(&remote.key);
             let action = bound.or(remote.action.as_ref());
+            let flow = remote.flow.as_deref().filter(|_| bound.is_none());
             let hint = if bound.is_some() {
                 "本地绑定".to_owned()
-            } else if action.is_none() {
+            } else if action.is_none() && flow.is_none() {
                 format!("待绑定 · {}", remote.operation)
             } else {
                 remote.operation.clone()
@@ -163,6 +168,7 @@ impl Panel {
                 name: bound.map_or(&remote.name, |a| &a.name),
                 edit: Slot::Next(remote.key.clone()),
                 action,
+                flow,
                 bound: bound.is_some(),
                 hint: if remote.context.is_empty() {
                     hint
@@ -175,6 +181,7 @@ impl Panel {
         Card {
             name: &a.name,
             action: Some(a),
+            flow: None,
             edit: Slot::Local(Some(index)),
             bound: false,
             hint: String::new(),
@@ -277,6 +284,7 @@ impl Panel {
         let run = card.action.cloned();
         let confirm = matches!(edit, Slot::Next(_)) && !card.bound;
         let binding = edit.clone();
+        let flow = card.flow.map(str::to_owned);
         div()
             .id(("action", index))
             .relative()
@@ -295,6 +303,10 @@ impl Panel {
             .hover(|s| s.bg(rgb(HOVER)).border_color(rgb(ACCENT)))
             .active(|s| s.bg(rgb(0xC7EDE4)))
             .on_click(move |_, _, _| {
+                if let Some(id) = &flow {
+                    send(Event::Flow(id.clone()));
+                    return;
+                }
                 send(match &run {
                     Some(action) => Event::Run(action.clone(), confirm),
                     None => Event::Edit(binding.clone()),
@@ -323,8 +335,13 @@ impl Panel {
                     .text_color(rgb(MUTED))
                     .child(SHORTCUTS[slot % PAGE]),
             )
-            .when_some(card.action, |s, a| s.child(action_icon(a)))
-            .when(card.action.is_none(), |s| {
+            .when_some(card.action.filter(|_| card.flow.is_none()), |s, a| {
+                s.child(action_icon(a))
+            })
+            .when(card.flow.is_some(), |s| {
+                s.child(icon("activity", ACCENT, 26.))
+            })
+            .when(card.action.is_none() && card.flow.is_none(), |s| {
                 s.child(
                     div()
                         .h(px(26.))

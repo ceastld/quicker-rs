@@ -100,6 +100,7 @@ pub fn action_icon(action: &Action) -> Svg {
             _ => ("open", BLUE),
         },
         Kind::Text => ("text", ORANGE),
+        Kind::Flow => ("activity", TEAL),
     };
     icon(path, color, 26.)
 }

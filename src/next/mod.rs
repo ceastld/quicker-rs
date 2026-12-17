@@ -8,6 +8,7 @@ mod tests;
 pub use cache::{clear, load};
 pub use http::{pull, validate_origin};
 pub use mapping::Library;
+pub(crate) use mapping::sendkeys;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use zeroize::Zeroizing;

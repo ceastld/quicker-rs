@@ -74,14 +74,26 @@ fn projects_scope_pin_group_and_global_order() {
 }
 
 #[test]
-fn static_composites_require_a_complete_translation() {
+fn multi_step_execution_uses_the_shared_library() {
     let mut data = sample();
     let raw = json!({"operationType":"xAction","operationPayload":{"steps":[
         {"stepRunnerKey":"sys:subprogram","inputParams":{"subProgram":{"value":"%%PROG"}}}
     ]}})
     .to_string();
     data.items[0].content = raw.clone();
-    let run = |data: &Snapshot| Library::compile(data).actions[0].action.clone();
+    let run = |data: &Snapshot| {
+        let library = Library::compile(data);
+        let id = library.actions[0].flow.as_deref()?;
+        let report = library
+            .engine
+            .run(
+                id,
+                &Default::default(),
+                &mut quicker_engine::MemoryHost::default(),
+            )
+            .unwrap();
+        Some(report.events)
+    };
     assert!(run(&data).is_none());
     let step =
         json!({"stepRunnerKey":"sys:outputtext","inputParams":{"content":{"value":"静态文本"}}});
@@ -95,10 +107,12 @@ fn static_composites_require_a_complete_translation() {
         },
         content: json!({"steps":[step]}).to_string(),
     });
-    assert_eq!(run(&data).unwrap().value, "静态文本");
+    assert!(
+        matches!(&run(&data).unwrap()[0],quicker_engine::Event::Text{text,..} if text=="静态文本")
+    );
     assert_eq!(data.source("a"), Some(raw.as_str()));
     data.items.last_mut().unwrap().content = json!({"steps":[step,step]}).to_string();
-    assert!(run(&data).is_none());
+    assert_eq!(run(&data).unwrap().len(), 2);
     data.items.last_mut().unwrap().content=json!({"steps":[{"stepRunnerKey":"sys:outputtext","inputParams":{"content":{"varKey":"x","value":"fallback"}}}]}).to_string();
     assert!(run(&data).is_none());
 }

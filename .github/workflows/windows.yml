@@ -20,13 +20,15 @@ jobs:
       - name: 格式检查
         run: cargo fmt --all -- --check
       - name: 静态检查
-        run: cargo clippy --locked --release --all-targets -- -D warnings
+        run: cargo clippy --locked --release --workspace --all-targets -- -D warnings
       - name: 测试
-        run: cargo test --locked --release
+        run: cargo test --locked --release --workspace
       - name: 构建
-        run: cargo build --locked --release
+        run: cargo build --locked --release --workspace
       - uses: actions/upload-artifact@v4
         with:
           name: quicker-rs-windows-x64
-          path: target/release/quicker-rs.exe
+          path: |
+            target/release/quicker-rs.exe
+            target/release/qk-run.exe
           if-no-files-found: error

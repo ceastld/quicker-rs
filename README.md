@@ -2,6 +2,19 @@
 
 Windows 快捷动作面板，使用 Rust、[GPUI](https://www.gpui.rs/) 和 Win32 编写。按 **Ctrl + Alt + Space** 在鼠标旁打开面板，点击动作或按角标对应的键执行。
 
+## 动作执行引擎
+
+独立的 [quicker-engine](crates/engine/README.md) 可以直接运行 Quicker 组合动作 JSON。无需启动面板、安装 Node.js 或登录。命令行使用内存宿主，不修改系统剪贴板。
+
+```powershell
+cargo build --locked --release -p quicker-engine
+.\target\release\qk-run.exe run .\crates\engine\examples\clean-lines.json --selection " 甲`r`n乙`r`n 甲 " --trace
+```
+
+面板会编译 Next 快照中的动作和公共子程序。也可在「添加 → 组合动作」中填写可信 JSON 文件的绝对路径，不依赖账号数据。下次执行时会检查文件版本，有变化就重新编译。本地文件可使用内嵌子程序，引用公共子程序时请在 Next 中同步整套动作或用命令行指定 `--library`。
+
+**桌面宿主会执行真实操作。** 选区通过 Ctrl + C 获取，粘贴模式会写入剪贴板并发送 Ctrl + V。只从原窗口读取选区并检查输入焦点。打开网址前需要确认。桌面宿主未开放文件访问。新动作建议先用命令行和模拟数据检查输出。
+
 ![Quicker RS 在 Windows 上的面板截图](docs/panel.png)
 
 ## 使用自己的 Quicker 数据
@@ -35,9 +48,9 @@ Windows 快捷动作面板，使用 Rust、[GPUI](https://www.gpui.rs/) 和 Win3
 
 ### 自己开发动作能力
 
-从 [动作映射](src/next/mapping.rs) 的 `translate` 和 `literal_step` 开始。前者根据 `operationType` 处理动作，后者处理可完整转换为单个本地动作的静态步骤。返回 `None` 会保留原文并提示用户绑定。在 [兼容测试](src/next/tests.rs) 加入脱敏用例。无需修改工作台或云端原文。
+普通动作从 [动作映射](src/next/mapping.rs) 的 `translate` 开始。组合动作从 [引擎步骤](crates/engine/src/steps.rs) 和 [运行时](crates/engine/src/runtime.rs) 开始。Windows 相关操作由 [桌面宿主](src/flow.rs) 处理，回归用例放在 [引擎测试](crates/engine/tests/runtime.rs) 或 [兼容测试](src/next/tests.rs)。
 
-已接入普通文本、常用单组快捷键、单个 HTTP(S) 网址、无额外参数的启动或打开操作和部分动作链接。组合动作覆盖单个静态的 `sys:outputtext`、`sys:sendkeys`、`sys:openurl`，以及不带参数、可按 ID 解析到这些步骤的公共子程序调用。自定义规则场景、多步流程、表达式和脚本尚未实现。
+已接入普通文本、常用单组快捷键、单个 HTTP(S) 网址、无额外参数的启动或打开操作和部分动作链接。组合动作支持多步流程和受限表达式，具体范围见 [引擎文档](crates/engine/README.md)。自定义规则场景和任意脚本执行尚未实现。
 
 如需模拟账号联调，在 Quicker Next 仓库执行 `npm run demo`，选择本机 `http://127.0.0.1:5098` 并使用模拟令牌 `one-shot`。启动模拟服务后，在本仓库执行 `cargo test --locked --release -- --include-ignored` 可同时验证密码和令牌登录。
 
@@ -80,6 +93,7 @@ Windows 快捷动作面板，使用 Rust、[GPUI](https://www.gpui.rs/) 和 Win3
 - `open` 通过 Windows Shell 打开程序、文件、目录或网址。填目标本身，不加命令行参数。需要参数时可填 Windows 快捷方式（.lnk）的完整路径。
 - `keys` 支持 Ctrl、Alt、Shift、Win 和单个主键。可用字母、数字、F1 到 F24、方向键、Space、Tab、Enter、Esc、Backspace、Delete、Insert、Home、End、PageUp、PageDown、-、=。
 - `text` 使用 Unicode 输入，保留剪贴板。换行会发送回车，制表符会发送 Tab。内容以明文保存，请勿存放密码。只使用可信的配置文件。
+- `flow` 指定本地组合动作 JSON 文件的绝对路径。使用内置引擎执行，不启动外部运行器。
 - `alias` 可以填英文、拼音或首字母。内置别名可在默认配置中查看，自定义动作需要自己填写拼音。
 - `middle_click` 设为 `true` 即可用鼠标中键呼出。程序只监听中键按下，原应用也会收到中键。和其他面板一起使用时建议保留默认值。
 

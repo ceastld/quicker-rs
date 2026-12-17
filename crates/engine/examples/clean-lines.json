@@ -1,0 +1,37 @@
+{
+  "id": "clean-lines",
+  "operationType": "xAction",
+  "presentation": { "title": "整理行并去重" },
+  "operationPayload": {
+    "variables": [
+      { "key": "原文", "type": 0 },
+      { "key": "行", "type": 4 },
+      { "key": "去重", "type": 4 },
+      { "key": "结果", "type": 0, "isOutput": true },
+      { "key": "行数", "type": 12, "isOutput": true }
+    ],
+    "steps": [
+      { "stepRunnerKey": "sys:getselectedtext", "outputParams": { "output": "原文" } },
+      {
+        "stepRunnerKey": "sys:regexextract",
+        "inputParams": { "data": { "varKey": "原文" }, "pattern": { "value": "\\S(?:[^\\r\\n]*\\S)?" }, "stopIfFail": false },
+        "outputParams": { "matches": "行" }
+      },
+      {
+        "stepRunnerKey": "sys:listoperations",
+        "inputParams": { "type": "distinct", "list": { "varKey": "行" } },
+        "outputParams": { "value": "去重", "length": "行数" }
+      },
+      {
+        "stepRunnerKey": "sys:if",
+        "inputParams": { "condition": "$={行数} > 0" },
+        "ifSteps": [
+          { "stepRunnerKey": "sys:joinlist", "inputParams": { "list": { "varKey": "去重" }, "separator": "\r\n" }, "outputParams": { "output": "结果" } },
+          { "stepRunnerKey": "sys:writeclipboard", "inputParams": { "type": "text", "text": { "varKey": "结果" } } },
+          { "stepRunnerKey": "sys:notify", "inputParams": { "msg": "$$已整理 {行数} 行" } }
+        ]
+      },
+      { "stepRunnerKey": "sys:stop", "inputParams": { "return": { "varKey": "结果" } } }
+    ]
+  }
+}

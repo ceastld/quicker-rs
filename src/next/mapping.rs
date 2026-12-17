@@ -1,18 +1,22 @@
 use super::{Document, Snapshot};
 use crate::config::{Action, Kind};
+use quicker_engine::{Engine, Program};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 pub struct Remote {
     pub key: String,
     pub name: String,
     pub operation: String,
     pub action: Option<Action>,
+    pub flow: Option<String>,
     pub context: String,
 }
 
 pub struct Library {
     pub actions: Vec<Remote>,
+    pub engine: Arc<Engine>,
     scenes: HashMap<String, Vec<usize>>,
 }
 
@@ -25,6 +29,19 @@ impl Library {
             .collect();
         let mut actions = Vec::new();
         let mut indices = HashMap::new();
+        let mut engine = Engine::new();
+        let mut compiled = HashMap::new();
+        for doc in &snapshot.items {
+            let id = doc.meta.id.to_ascii_lowercase();
+            if doc.meta.kind == 2 {
+                if let Ok(p) = Program::compile(&doc.content) {
+                    let _ = engine.register_library(&id, p);
+                }
+            } else if doc.meta.kind == 1 {
+                let status = Program::compile(&doc.content).and_then(|p| engine.register(&id, p));
+                compiled.insert(id, status);
+            }
+        }
         for doc in snapshot.items.iter().filter(|d| d.meta.kind == 1) {
             let id = doc.meta.id.to_ascii_lowercase();
             let key = format!("{}:{id}", snapshot.scope);
@@ -34,21 +51,39 @@ impl Library {
                 doc.meta.title.clone()
             };
             let mut operation = String::new();
-            let action = translate(doc, &docs, &mut operation, 0).and_then(|(kind, value)| {
-                let a = Action {
-                    name: name.clone(),
-                    kind,
-                    value,
-                    app: String::new(),
-                    alias: String::new(),
-                };
-                a.validate().ok().map(|_| a)
-            });
+            let mut linked = None;
+            let action =
+                translate(doc, &docs, &mut operation, &mut linked, 0).and_then(|(kind, value)| {
+                    let a = Action {
+                        name: name.clone(),
+                        kind,
+                        value,
+                        app: String::new(),
+                        alias: String::new(),
+                    };
+                    a.validate().ok().map(|_| a)
+                });
             indices.insert(id, actions.len());
+            let mut flow = None;
+            if let Some(key) = linked.or_else(|| {
+                operation
+                    .is_empty()
+                    .then(|| doc.meta.id.to_ascii_lowercase())
+            }) && let Some(status) = compiled.get(&key).cloned()
+            {
+                match status.and_then(|_| engine.check(&key, false)) {
+                    Ok(()) => {
+                        flow = Some(key);
+                        operation = "组合动作".into();
+                    }
+                    Err(e) => operation = e.to_string(),
+                }
+            }
             actions.push(Remote {
                 key,
                 name,
                 action,
+                flow,
                 operation,
                 context: String::new(),
             });
@@ -79,7 +114,11 @@ impl Library {
             }
             scenes.insert(exe, ordered);
         }
-        Self { actions, scenes }
+        Self {
+            actions,
+            scenes,
+            engine: Arc::new(engine),
+        }
     }
 
     pub fn current(&self, app: &str) -> Vec<usize> {
@@ -156,7 +195,7 @@ fn hotkey(raw: &str) -> Option<String> {
     Some(result)
 }
 
-fn sendkeys(raw: &str) -> Option<String> {
+pub(crate) fn sendkeys(raw: &str) -> Option<String> {
     let mut result = String::new();
     let mut tail = raw;
     while let Some(c) = tail.chars().next() {
@@ -182,66 +221,6 @@ fn sendkeys(raw: &str) -> Option<String> {
 
 type Documents<'a> = HashMap<(u8, String), &'a Document>;
 
-// 仅在能完整表达整个流程时转换。动态绑定、多步骤或受保护内容留给用户绑定。
-fn literal_step(flow: &Value, docs: &Documents, depth: u8) -> Option<(Kind, String)> {
-    if depth > 12 || enabled(flow, "isProtected") {
-        return None;
-    }
-    let mut steps = field(flow, "steps")?
-        .as_array()?
-        .iter()
-        .filter(|s| !enabled(s, "disabled"));
-    let step = steps.next()?;
-    if steps.next().is_some()
-        || field(step, "delayMs").is_some_and(|v| v != 0)
-        || ["ifSteps", "elseSteps", "steps"].iter().any(|k| {
-            field(step, k)
-                .and_then(Value::as_array)
-                .is_some_and(|v| !v.is_empty())
-        })
-    {
-        return None;
-    }
-    let params = field(step, "inputParams")?;
-    if params
-        .as_object()?
-        .values()
-        .any(|p| field(p, "varKey").is_some_and(|v| !v.is_null() && v != ""))
-    {
-        return None;
-    }
-    let arg = |key: &str| -> Option<&str> {
-        let s = string(field(params, key)?, &["value"])?;
-        (!s.starts_with('$') && !s.contains("{{")).then_some(s)
-    };
-    let default = |key: &str, valid: &[&str]| {
-        field(params, key).is_none() || arg(key).is_some_and(|s| valid.contains(&s))
-    };
-    match string(step, &["stepRunnerKey"])?
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "sys:openurl" if default("browser", &["", "default"]) => {
-            let url = arg("url")?;
-            web_url(url)
-        }
-        "sys:sendkeys" => Some((Kind::Keys, sendkeys(arg("keys")?)?)),
-        "sys:outputtext"
-            if default("method", &["", "input", "paste"])
-                && default("appendReturn", &["", "false", "0"]) =>
-        {
-            Some((Kind::Text, arg("content")?.to_owned()))
-        }
-        "sys:subprogram" if params.as_object()?.len() == 1 => {
-            let id = arg("subProgram")?.strip_prefix("%%")?.to_ascii_lowercase();
-            let program = docs.get(&(2, id))?;
-            let data = serde_json::from_str(&program.content).ok()?;
-            literal_step(&data, docs, depth + 1)
-        }
-        _ => None,
-    }
-}
-
 fn web_url(url: &str) -> Option<(Kind, String)> {
     let url = url.trim();
     if !(url.starts_with("https://") || url.starts_with("http://"))
@@ -258,6 +237,7 @@ fn translate(
     doc: &Document,
     docs: &Documents,
     operation: &mut String,
+    linked: &mut Option<String>,
     depth: u8,
 ) -> Option<(Kind, String)> {
     if depth > 12 {
@@ -277,7 +257,10 @@ fn translate(
         payload
     };
     match op.to_ascii_lowercase().as_str() {
-        "xaction" => literal_step(p, docs, depth),
+        "xaction" => {
+            *linked = Some(doc.meta.id.to_ascii_lowercase());
+            None
+        }
         "input.sendtext" => {
             let mut value = string(p, &["content", "text", "data"])?.to_owned();
             if enabled(p, "appendReturn") {
@@ -324,7 +307,7 @@ fn translate(
         {
             let id = string(p, &["actionId", "targetActionId", "data", "targetId"])?
                 .to_ascii_lowercase();
-            translate(docs.get(&(1, id))?, docs, operation, depth + 1)
+            translate(docs.get(&(1, id))?, docs, operation, linked, depth + 1)
         }
         _ => None,
     }
