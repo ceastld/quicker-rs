@@ -205,6 +205,7 @@ impl Panel {
                 match key {
                     "n" => send(Event::Edit(Slot::Local(None))),
                     "r" => send(Event::Sync),
+                    "l" => send(Event::Account),
                     "," => send(Event::Config),
                     "q" => send(Event::Quit),
                     _ => return,
@@ -406,7 +407,7 @@ impl Render for Panel {
             )
             .child(
                 div()
-                    .id("sync")
+                    .id("account")
                     .flex()
                     .items_center()
                     .gap(px(4.))
@@ -415,10 +416,30 @@ impl Render for Panel {
                     .rounded(px(7.))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(LINE)))
-                    .on_click(|_, _, _| send(Event::Sync))
-                    .child(icon("sync", ACCENT, 17.))
-                    .child("拉取"),
+                    .on_click(|_, _, _| send(Event::Account))
+                    .child(icon("user", ACCENT, 17.))
+                    .child(if self.library.is_some() {
+                        "账号"
+                    } else {
+                        "登录"
+                    }),
             )
+            .when(self.library.is_some(), |s| {
+                s.child(
+                    div()
+                        .id("sync")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(px(30.))
+                        .w(px(26.))
+                        .rounded(px(7.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(LINE)))
+                        .on_click(|_, _, _| send(Event::Sync))
+                        .child(icon("sync", ACCENT, 18.)),
+                )
+            })
             .child(
                 div()
                     .id("add")

@@ -1,7 +1,6 @@
 use crate::{
     config::{Action, Kind},
     desktop::wide,
-    next::{self, Login, Request, Snapshot},
 };
 use std::ptr::null;
 use windows_sys::{
@@ -221,127 +220,6 @@ pub fn edit(
             "无法打开编辑器 · {}",
             std::io::Error::last_os_error()
         ));
-    }
-    Ok(dialog.result)
-}
-
-struct NextDialog<'a> {
-    prior: Option<&'a Snapshot>,
-    result: Request,
-}
-
-unsafe extern "system" fn next_procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
-    unsafe {
-        if msg == WM_INITDIALOG {
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, lp);
-            let prior = (*(lp as *const NextDialog)).prior;
-            for url in [next::LOCAL, next::WEB] {
-                SendDlgItemMessageW(hwnd, 201, CB_ADDSTRING, 0, wide(url).as_ptr() as isize);
-            }
-            let origin = prior.map_or(next::LOCAL, |s| &s.origin);
-            SetDlgItemTextW(hwnd, 201, wide(origin).as_ptr());
-            if let Some(s) = prior {
-                let timestamp = s
-                    .synced_at
-                    .split('.')
-                    .next()
-                    .unwrap_or("")
-                    .replace('T', " ");
-                let status = format!("{}\r\n上次拉取  {timestamp} UTC", s.summary());
-                SetDlgItemTextW(hwnd, 205, wide(&status).as_ptr());
-                if s.connected() {
-                    SetDlgItemTextW(
-                        hwnd,
-                        202,
-                        w!("临时登录令牌（留空复用当前地址的已保存会话）"),
-                    );
-                    SendDlgItemMessageW(hwnd, 204, BM_SETCHECK, 1, 0);
-                }
-            } else {
-                SetDlgItemTextW(
-                    hwnd,
-                    205,
-                    w!("本机服务需先启动 Quicker Next，也可以从下拉列表选择线上工作台。"),
-                );
-                ShowWindow(GetDlgItem(hwnd, 206), SW_HIDE);
-            }
-            return 1;
-        }
-        if msg != WM_COMMAND {
-            return 0;
-        }
-        let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut NextDialog;
-        if state.is_null() {
-            return 0;
-        }
-        match (wp & 0xffff) as i32 {
-            IDOK => {
-                let mut buf = [0u16; 8194];
-                let n = GetDlgItemTextW(hwnd, 203, buf.as_mut_ptr(), buf.len() as i32);
-                let token = String::from_utf16_lossy(&buf[..n as usize]);
-                buf.fill(0);
-                let origin = match next::validate_origin(&read(hwnd, 201)) {
-                    Ok(origin) => origin,
-                    Err(err) => {
-                        MessageBoxW(hwnd, wide(&err).as_ptr(), w!("工作台地址"), MB_ICONWARNING);
-                        return 1;
-                    }
-                };
-                let reuse = (*state)
-                    .prior
-                    .is_some_and(|s| s.connected() && s.origin == origin);
-                if (token.trim().is_empty() && !reuse) || n > 8192 {
-                    MessageBoxW(
-                        hwnd,
-                        w!("请输入有效的临时登录令牌。"),
-                        w!("Quicker Next"),
-                        MB_ICONWARNING,
-                    );
-                    return 1;
-                }
-                let remember = SendDlgItemMessageW(hwnd, 204, BM_GETCHECK, 0, 0) == 1;
-                (*state).result = Request::Pull(Login {
-                    origin,
-                    token,
-                    remember,
-                });
-            }
-            206 => {
-                if MessageBoxW(
-                    hwnd,
-                    w!("清除本机 Next 缓存和登录会话？本地动作与绑定将保留。"),
-                    w!("Quicker Next"),
-                    MB_OKCANCEL | MB_DEFBUTTON2,
-                ) != IDOK
-                {
-                    return 1;
-                }
-                (*state).result = Request::Clear;
-            }
-            IDCANCEL => {}
-            _ => return 0,
-        }
-        EndDialog(hwnd, 1);
-        1
-    }
-}
-
-pub fn next_request(owner: isize, prior: Option<&Snapshot>) -> Result<Request, String> {
-    let mut dialog = NextDialog {
-        prior,
-        result: Request::Cancel,
-    };
-    let status = unsafe {
-        DialogBoxParamW(
-            GetModuleHandleW(null()),
-            200 as _,
-            owner as HWND,
-            Some(next_procedure),
-            (&mut dialog as *mut NextDialog) as isize,
-        )
-    };
-    if status == -1 {
-        return Err("无法打开 Quicker Next 登录窗口".into());
     }
     Ok(dialog.result)
 }

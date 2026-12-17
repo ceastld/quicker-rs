@@ -42,10 +42,21 @@ fn sample() -> Snapshot {
             content: action.to_string(),
         });
     }
-    Snapshot{items,skipped:0,session:None,scope:"account".into(),synced_at:"time".into(),origin:LOCAL.into(),scenes:serde_json::from_value(json!([
+    let scenes=serde_json::from_value(json!([
         {"exe":"common","name":"通用","groups":[],"entries":[{"actionId":"b"},{"actionId":"a"}]},
         {"exe":"test.exe","name":"测试","groups":[{"id":"g","name":"书签"}],"entries":[{"actionId":"b"},{"actionId":"C","groupId":"g","isPinned":true}]}
-    ])).unwrap()}
+    ])).unwrap();
+    Snapshot {
+        items,
+        skipped: 0,
+        session: None,
+        transient: None,
+        user: None,
+        scope: "account".into(),
+        synced_at: "time".into(),
+        origin: LOCAL.into(),
+        scenes,
+    }
 }
 
 #[test]
@@ -162,7 +173,7 @@ fn next_demo() {
     let path = dir.path().join("next.bin");
     let login = |token: &str| Login {
         origin: "http://127.0.0.1:5098".into(),
-        token: token.into(),
+        auth: Auth::Token(token.to_owned().into()),
         remember: true,
     };
     let data = pull(&path, login("one-shot"), None, |_, _| {}).unwrap();
@@ -178,8 +189,82 @@ fn next_demo() {
     assert!(pull(&path, login("invalid"), Some(&data), |_, _| {}).is_err());
     assert_eq!(fs::read(&path).unwrap(), before);
     let cached = load(&path).unwrap().unwrap();
-    let again = pull(&path, login(""), Some(&cached), |_, _| {}).unwrap();
+    let again = pull(&path, Login::refresh(&cached), Some(&cached), |_, _| {}).unwrap();
     assert_eq!(again.items.len(), data.items.len());
     forget(&path, Some(&again)).unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
+fn old_snapshot_and_temporary_session() {
+    let mut snapshot = sample();
+    snapshot.transient = Some(Credentials {
+        cookie: "temporary-cookie".into(),
+        tag: "temporary-tag".into(),
+    });
+    assert!(snapshot.connected());
+    assert!(!snapshot.remembered());
+    let raw = serde_json::to_string(&snapshot).unwrap();
+    assert!(!raw.contains("temporary-cookie"));
+    assert!(!raw.contains("temporary-tag"));
+    assert!(!raw.contains("\"user\""));
+    let reloaded: Snapshot = serde_json::from_str(&raw).unwrap();
+    assert!(!reloaded.connected());
+    assert!(reloaded.user.is_none());
+    assert_eq!(reloaded.items.len(), snapshot.items.len());
+}
+
+#[test]
+#[ignore = "只对本机 Quicker Next 内存模拟服务运行"]
+fn next_password_demo() {
+    // 以下为 Next 的虚构测试账号，仅用于本机模拟服务。
+    let login = |password: &str, remember| Login {
+        origin: "http://127.0.0.1:5098".into(),
+        auth: Auth::Password {
+            username: "demo@example.invalid".into(),
+            password: password.to_owned().into(),
+        },
+        remember,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("next.bin");
+    let live = pull(&path, login("test-password", false), None, |_, _| {}).unwrap();
+    assert!(live.connected());
+    assert!(!live.remembered());
+    assert_eq!(live.user.as_ref().unwrap().name, "模拟账号");
+    assert!(!load(&path).unwrap().unwrap().connected());
+    let fresh = pull(&path, Login::refresh(&live), Some(&live), |_, _| {}).unwrap();
+    assert!(fresh.connected());
+    let saved = pull(&path, login("test-password", true), Some(&fresh), |_, _| {}).unwrap();
+    assert!(saved.remembered());
+    assert!(
+        !serde_json::to_string(&saved)
+            .unwrap()
+            .contains("test-password")
+    );
+    assert!(matches!(
+        pull(&path, Login::refresh(&live), Some(&live), |_, _| {}),
+        Err(Failure::Expired)
+    ));
+    let prior = fs::read(&path).unwrap();
+    assert!(pull(&path, login("wrong", true), Some(&saved), |_, _| {}).is_err());
+    assert_eq!(fs::read(&path).unwrap(), prior);
+    let restarted = load(&path).unwrap().unwrap();
+    let result = pull(
+        &path,
+        Login::refresh(&restarted),
+        Some(&restarted),
+        |_, _| {},
+    )
+    .unwrap();
+    http::disconnect(&result);
+    assert!(matches!(
+        pull(&path, Login::refresh(&result), Some(&result), |_, _| {}),
+        Err(Failure::Expired)
+    ));
+    let offline = load(&path).unwrap().unwrap();
+    assert!(!offline.connected());
+    assert_eq!(offline.items.len(), result.items.len());
+    forget(&path, Some(&offline)).unwrap();
     assert!(!path.exists());
 }

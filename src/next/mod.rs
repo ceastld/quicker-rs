@@ -10,14 +10,52 @@ pub use http::{pull, validate_origin};
 pub use mapping::Library;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use zeroize::Zeroizing;
 
 pub const LOCAL: &str = "http://127.0.0.1:5088";
 pub const WEB: &str = "https://quicker.alinko.cc";
 
+pub enum Auth {
+    Password {
+        username: String,
+        password: Zeroizing<String>,
+    },
+    Token(Zeroizing<String>),
+    Session,
+}
+
 pub struct Login {
     pub origin: String,
-    pub token: String,
+    pub auth: Auth,
     pub remember: bool,
+}
+
+impl Login {
+    pub fn refresh(prior: &Snapshot) -> Self {
+        Self {
+            origin: prior.origin.clone(),
+            auth: Auth::Session,
+            remember: prior.remembered(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Failure {
+    Expired,
+    Other(String),
+}
+impl From<String> for Failure {
+    fn from(e: String) -> Self {
+        Self::Other(e)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct User {
+    #[serde(default)]
+    pub name: String,
+    pub username: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -32,6 +70,11 @@ pub struct Snapshot {
     scope: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     session: Option<Credentials>,
+    // 未选择“记住登录”时，进程退出后不再保留凭据。
+    #[serde(skip)]
+    transient: Option<Credentials>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<User>,
     items: Vec<Document>,
     scenes: Vec<Scene>,
     #[serde(default)]
@@ -47,7 +90,17 @@ impl Snapshot {
             .map(|doc| doc.content.as_str())
     }
     pub fn connected(&self) -> bool {
+        self.credentials().is_some()
+    }
+    pub fn remembered(&self) -> bool {
         self.session.is_some()
+    }
+    fn credentials(&self) -> Option<&Credentials> {
+        self.session.as_ref().or(self.transient.as_ref())
+    }
+    pub fn expire(&mut self) {
+        self.session = None;
+        self.transient = None;
     }
     pub fn summary(&self) -> String {
         let actions = self.items.iter().filter(|d| d.meta.kind == 1).count();
@@ -122,10 +175,13 @@ impl State {
     }
 }
 
-pub fn forget(path: &std::path::Path, old: Option<&Snapshot>) -> Result<(), String> {
+pub fn forget(path: &std::path::Path, old: Option<&Snapshot>) -> Result<bool, String> {
     clear(path)?;
-    if let Some(old) = old {
+    Ok(old.is_none_or(http::disconnect))
+}
+
+pub fn end_temporary_session(old: &Snapshot) {
+    if old.transient.is_some() {
         http::disconnect(old);
     }
-    Ok(())
 }

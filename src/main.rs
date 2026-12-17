@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod account;
 mod config;
 mod desktop;
 mod editor;
@@ -27,6 +28,11 @@ enum Slot {
     Next(String),
 }
 
+enum SyncOutcome {
+    Loaded(next::State),
+    SignedOut { revoked: bool },
+}
+
 enum Event {
     Show,
     Hide,
@@ -37,10 +43,11 @@ enum Event {
     Run(Action, bool),
     Edit(Slot),
     Edited(Slot, Result<Edit, String>),
+    Account,
     Sync,
     Requested(Result<next::Request, String>),
     Progress(usize, usize),
-    Synced(Result<Option<next::State>, String>),
+    Synced(Result<SyncOutcome, next::Failure>),
 }
 
 fn main() {
@@ -139,6 +146,9 @@ fn start(
             match event {
                 Event::Quit => {
                     drop(shell);
+                    if let Some(state) = &next {
+                        next::end_temporary_session(&state.snapshot);
+                    }
                     let _ = cx.update(|cx| cx.quit());
                     return;
                 }
@@ -199,19 +209,21 @@ fn start(
                     });
                     continue;
                 }
-                Event::Sync if visible && !syncing => {
+                Event::Account | Event::Sync if visible && !syncing => {
                     editing = true;
+                    let refresh = matches!(event, Event::Sync);
                     let owner = hwnd as isize;
                     let prior = next.as_ref().map(|s| s.snapshot.clone());
                     thread::spawn(move || {
-                        send(Event::Requested(editor::next_request(
+                        send(Event::Requested(account::open(
                             owner,
                             prior.as_deref(),
+                            refresh,
                         )))
                     });
                     continue;
                 }
-                Event::Sync => continue,
+                Event::Account | Event::Sync => continue,
                 Event::Requested(result) => {
                     editing = false;
                     match result {
@@ -224,17 +236,18 @@ fn start(
                             let path = cache.clone();
                             thread::spawn(move || {
                                 let result = match request {
-                                    next::Request::Clear => {
-                                        next::forget(&path, prior.as_deref()).map(|_| None)
-                                    }
+                                    next::Request::Clear => next::forget(&path, prior.as_deref())
+                                        .map(|revoked| SyncOutcome::SignedOut { revoked })
+                                        .map_err(next::Failure::Other),
                                     next::Request::Pull(login) => {
                                         next::pull(&path, login, prior.as_deref(), |n, total| {
                                             send(Event::Progress(n, total))
                                         })
-                                        .map(|s| Some(next::State::new(s)))
+                                        .map(|s| SyncOutcome::Loaded(next::State::new(s)))
                                     }
                                     next::Request::Cancel => return,
                                 };
+                                drop(prior);
                                 send(Event::Synced(result));
                             });
                         }
@@ -253,15 +266,34 @@ fn start(
                     syncing = false;
                     open = false;
                     match result {
-                        Ok(state) => {
-                            next = state;
+                        Ok(SyncOutcome::Loaded(state)) => {
+                            notice = Some(state.snapshot.summary());
+                            next = Some(state);
                             reset_source = true;
-                            notice = Some(next.as_ref().map_or_else(
-                                || "已清除 Next 缓存".into(),
-                                |s| s.snapshot.summary(),
-                            ));
                         }
-                        Err(e) => {
+                        Ok(SyncOutcome::SignedOut { revoked }) => {
+                            next = None;
+                            reset_source = true;
+                            notice = Some(
+                                if revoked {
+                                    "已退出并清除本机账号缓存"
+                                } else {
+                                    "本机已退出，未能确认服务端会话已撤销"
+                                }
+                                .into(),
+                            );
+                        }
+                        Err(next::Failure::Expired) => {
+                            if let Some(s) = next
+                                .as_mut()
+                                .and_then(|s| std::sync::Arc::get_mut(&mut s.snapshot))
+                            {
+                                s.expire();
+                            }
+                            notice = None;
+                            cache_issue = Some("登录已失效，按 Ctrl + R 重新登录".into());
+                        }
+                        Err(next::Failure::Other(e)) => {
                             notice = None;
                             cache_issue = Some(e);
                         }
