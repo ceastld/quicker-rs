@@ -5,6 +5,7 @@ mod desktop;
 mod editor;
 mod icons;
 mod keys;
+mod next;
 mod panel;
 mod shell;
 
@@ -20,6 +21,12 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use shell::{Shell, send};
 use std::{env, path::PathBuf, process::Command, thread};
 
+#[derive(Clone)]
+enum Slot {
+    Local(Option<usize>),
+    Next(String),
+}
+
 enum Event {
     Show,
     Hide,
@@ -27,9 +34,13 @@ enum Event {
     Blur,
     Quit,
     Config,
-    Run(Action),
-    Edit(Option<usize>),
-    Edited(Option<usize>, Result<Edit, String>),
+    Run(Action, bool),
+    Edit(Slot),
+    Edited(Slot, Result<Edit, String>),
+    Sync,
+    Requested(Result<next::Request, String>),
+    Progress(usize, usize),
+    Synced(Result<Option<next::State>, String>),
 }
 
 fn main() {
@@ -97,13 +108,32 @@ fn start(
         send(Event::Show);
     }
 
+    let cache = store.path.with_file_name("next.bin");
+    let mut cache_issue = None;
+    let mut next = match next::load(&cache) {
+        Ok(snapshot) => snapshot.map(next::State::new),
+        Err(e) => {
+            cache_issue = Some(e);
+            None
+        }
+    };
     cx.spawn(async move |cx| {
         instance.ready();
         let mut editing = false;
+        let mut syncing = false;
+        let mut notice = None;
         while let Ok(event) = rx.recv().await {
-            if editing && !matches!(event, Event::Edited(..) | Event::Quit) {
+            if editing
+                && !matches!(
+                    event,
+                    Event::Edited(..) | Event::Requested(..) | Event::Quit
+                )
+            {
                 continue;
             }
+            let mut reset_source = false;
+            let mut local_added = false;
+            let mut open = true;
             let visible = desktop::visible(hwnd);
             let mut error = None;
             match event {
@@ -127,11 +157,17 @@ fn start(
                 }
                 Event::Hide => continue,
                 Event::Show | Event::Toggle => {
+                    if !syncing {
+                        notice = None;
+                    }
                     if !desktop::focused(hwnd) {
                         target = Target::current();
                     }
                     let loaded = store.reload();
-                    error = loaded.and(shell.bind(&store.config)).err();
+                    error = loaded
+                        .and(shell.bind(&store.config))
+                        .err()
+                        .or_else(|| cache_issue.take());
                 }
                 Event::Config => {
                     desktop::hide(hwnd);
@@ -140,7 +176,7 @@ fn start(
                     }
                     continue;
                 }
-                Event::Run(action) => {
+                Event::Run(action, from_next) => {
                     if !visible {
                         continue;
                     }
@@ -153,41 +189,175 @@ fn start(
                     desktop::hide(hwnd);
                     let original = target.clone();
                     thread::spawn(move || {
+                        if from_next && action.kind == Kind::Open && !desktop::confirm_open(&action)
+                        {
+                            return;
+                        }
                         if let Err(error) = original.run(action) {
                             desktop::alert(&error);
                         }
                     });
                     continue;
                 }
-                Event::Edit(index) => {
-                    if !visible {
-                        continue;
-                    }
+                Event::Sync if visible && !syncing => {
                     editing = true;
-                    let old = index.and_then(|i| store.config.actions.get(i).cloned());
                     let owner = hwnd as isize;
-                    thread::spawn(move || send(Event::Edited(index, editor::edit(old, owner))));
+                    let prior = next.as_ref().map(|s| s.snapshot.clone());
+                    thread::spawn(move || {
+                        send(Event::Requested(editor::next_request(
+                            owner,
+                            prior.as_deref(),
+                        )))
+                    });
                     continue;
                 }
-                Event::Edited(index, edit) => {
+                Event::Sync => continue,
+                Event::Requested(result) => {
                     editing = false;
+                    match result {
+                        Err(e) => error = Some(e),
+                        Ok(next::Request::Cancel) => continue,
+                        Ok(request) => {
+                            syncing = true;
+                            notice = Some("正在连接 Quicker Next…".to_owned());
+                            let prior = next.as_ref().map(|s| s.snapshot.clone());
+                            let path = cache.clone();
+                            thread::spawn(move || {
+                                let result = match request {
+                                    next::Request::Clear => {
+                                        next::forget(&path, prior.as_deref()).map(|_| None)
+                                    }
+                                    next::Request::Pull(login) => {
+                                        next::pull(&path, login, prior.as_deref(), |n, total| {
+                                            send(Event::Progress(n, total))
+                                        })
+                                        .map(|s| Some(next::State::new(s)))
+                                    }
+                                    next::Request::Cancel => return,
+                                };
+                                send(Event::Synced(result));
+                            });
+                        }
+                    }
+                    open = false;
+                }
+                Event::Progress(n, total) => {
+                    notice = Some(format!("正在拉取 Next 正文   {n} / {total}"));
+                    let _ = panel.update(cx, |p, _, cx| {
+                        p.notice = notice.clone();
+                        cx.notify();
+                    });
+                    continue;
+                }
+                Event::Synced(result) => {
+                    syncing = false;
+                    open = false;
+                    match result {
+                        Ok(state) => {
+                            next = state;
+                            reset_source = true;
+                            notice = Some(next.as_ref().map_or_else(
+                                || "已清除 Next 缓存".into(),
+                                |s| s.snapshot.summary(),
+                            ));
+                        }
+                        Err(e) => {
+                            notice = None;
+                            cache_issue = Some(e);
+                        }
+                    }
+                    if visible {
+                        error = cache_issue.take();
+                    }
+                }
+                Event::Edit(slot) => {
+                    if !visible || syncing {
+                        continue;
+                    }
+                    let (old, binding) = match &slot {
+                        Slot::Local(index) => (
+                            index.and_then(|i| store.config.actions.get(i).cloned()),
+                            None,
+                        ),
+                        Slot::Next(key) => {
+                            let Some(remote) = next
+                                .as_ref()
+                                .and_then(|s| s.library.actions.iter().find(|a| &a.key == key))
+                            else {
+                                continue;
+                            };
+                            let custom = store.config.bindings.get(key);
+                            let initial = custom
+                                .or(remote.action.as_ref())
+                                .cloned()
+                                .unwrap_or_else(|| Action {
+                                    name: remote.name.clone(),
+                                    kind: Kind::Open,
+                                    app: String::new(),
+                                    alias: String::new(),
+                                    value: String::new(),
+                                });
+                            let id = key.split_once(':').map_or(key.as_str(), |(_, id)| id);
+                            let source = next
+                                .as_ref()
+                                .and_then(|s| s.snapshot.source(id))
+                                .unwrap_or_default()
+                                .to_owned();
+                            (
+                                Some(initial),
+                                Some(editor::Binding {
+                                    id: id.to_owned(),
+                                    bound: custom.is_some(),
+                                    source,
+                                }),
+                            )
+                        }
+                    };
+                    editing = true;
+                    let owner = hwnd as isize;
+                    thread::spawn(move || {
+                        send(Event::Edited(slot, editor::edit(old, owner, binding)))
+                    });
+                    continue;
+                }
+                Event::Edited(slot, edit) => {
+                    editing = false;
+                    notice = None;
                     match edit {
-                        Ok(Edit::Cancel) => {}
-                        Ok(Edit::Save(a)) => error = store.change(index, Some(a)).err(),
-                        Ok(Edit::Delete) => error = store.change(index, None).err(),
+                        Ok(Edit::Cancel) => continue,
+                        Ok(change) => {
+                            local_added = matches!(slot, Slot::Local(None));
+                            let action = if let Edit::Save(a) = change {
+                                Some(a)
+                            } else {
+                                None
+                            };
+                            error = match slot {
+                                Slot::Local(index) => store.change(index, action),
+                                Slot::Next(key) => store.bind(key, action),
+                            }
+                            .err();
+                        }
                         Err(e) => error = Some(e),
                     }
                 }
             }
             if panel
                 .update(cx, |panel, window, cx| {
+                    panel.set_source(next.as_ref().map(|s| s.library.clone()), reset_source);
+                    if local_added {
+                        panel.show_local();
+                    }
                     panel.reset(store.config.clone(), target.app.clone(), error, window, cx);
+                    panel.notice = notice.clone();
                 })
                 .is_err()
             {
                 break;
             }
-            desktop::show(shell.hwnd);
+            if open {
+                desktop::show(shell.hwnd);
+            }
         }
     })
     .detach();

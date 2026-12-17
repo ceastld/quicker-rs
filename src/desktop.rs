@@ -28,6 +28,21 @@ pub fn alert(message: &str) {
     }
 }
 
+pub fn confirm_open(action: &Action) -> bool {
+    let message = format!(
+        "允许打开 Next 动作「{}」指定的目标？\n\n{}",
+        action.name, action.value
+    );
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            wide(&message).as_ptr(),
+            wide("Quicker RS · 确认目标").as_ptr(),
+            MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2,
+        ) == IDOK
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Target {
     hwnd: isize,

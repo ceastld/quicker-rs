@@ -7,6 +7,9 @@ pub struct Icons;
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         let d = match path {
+            "sync" => {
+                "M6 17H5A4 4 0 0 1 4 9A7 7 0 0 1 18 8A5 5 0 0 1 19 17H18M12 10V21M8 17L12 21L16 17"
+            }
             "mark" => "M19.5 11A8 8 0 1 0 16 18L20 21 M13 6L8 12H12L11 16L16 10H12Z",
             "add" => "M12 5V19M5 12H19",
             "close" => "M6 6L18 18M6 18L18 6",

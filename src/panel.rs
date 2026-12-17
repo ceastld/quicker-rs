@@ -1,13 +1,15 @@
 use crate::{
-    Event,
+    Event, Slot,
     config::{Action, Config},
     icons::{action_icon, icon},
+    next::Library,
     shell::send,
 };
 use gpui::{
     Context, FocusHandle, FontWeight, KeyDownEvent, MouseButton, ScrollWheelEvent, Window, div,
     prelude::*, px, rgb,
 };
+use std::sync::Arc;
 
 const SHORTCUTS: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="];
 const PAGE: usize = SHORTCUTS.len();
@@ -18,6 +20,33 @@ const SURFACE: u32 = 0xFFFFFF;
 const LINE: u32 = 0xDAE4E6;
 const HOVER: u32 = 0xE5F6F1;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Scene,
+    All,
+    Local,
+}
+
+struct Card<'a> {
+    name: &'a str,
+    action: Option<&'a Action>,
+    edit: Slot,
+    bound: bool,
+    hint: String,
+}
+
+impl Card<'_> {
+    fn run(&self) -> Event {
+        match self.action {
+            Some(action) => Event::Run(
+                action.clone(),
+                matches!(self.edit, Slot::Next(_)) && !self.bound,
+            ),
+            None => Event::Edit(self.edit.clone()),
+        }
+    }
+}
+
 pub struct Panel {
     focus: FocusHandle,
     config: Config,
@@ -26,6 +55,9 @@ pub struct Panel {
     query: String,
     indices: Vec<usize>,
     selected: usize,
+    library: Option<Arc<Library>>,
+    source: Source,
+    pub notice: Option<String>,
 }
 
 impl Panel {
@@ -38,7 +70,32 @@ impl Panel {
             query: String::new(),
             indices: vec![],
             selected: 0,
+            library: None,
+            source: Source::Local,
+            notice: None,
         }
+    }
+
+    pub fn show_local(&mut self) {
+        self.source = Source::Local;
+    }
+
+    pub fn set_source(&mut self, library: Option<Arc<Library>>, reset: bool) {
+        if reset || self.library.is_none() {
+            self.source = if library.is_some() {
+                Source::Scene
+            } else {
+                Source::Local
+            };
+        }
+        self.library = library;
+    }
+
+    fn choose(&mut self, source: Source, cx: &mut Context<Self>) {
+        self.source = source;
+        self.query.clear();
+        self.filter();
+        cx.notify();
     }
 
     pub fn reset(
@@ -60,7 +117,68 @@ impl Panel {
 
     fn filter(&mut self) {
         self.selected = 0;
-        self.indices = self.config.indices(&self.app, &self.query);
+        self.notice = None;
+        if let Some(library) = &self.library
+            && self.source != Source::Local
+        {
+            let mut current = library.current(&self.app);
+            if self.source == Source::All || current.is_empty() {
+                current = (0..library.actions.len()).collect();
+            }
+            let query = self.query.to_lowercase();
+            current.retain(|&i| {
+                let a = &library.actions[i];
+                query.is_empty()
+                    || a.name.to_lowercase().contains(&query)
+                    || a.context.to_lowercase().contains(&query)
+                    || a.operation.to_lowercase().contains(&query)
+                    || self
+                        .config
+                        .bindings
+                        .get(&a.key)
+                        .or(a.action.as_ref())
+                        .is_some_and(|a| a.matches(&query))
+            });
+            self.indices = current;
+        } else {
+            self.indices = self.config.indices(&self.app, &self.query);
+        }
+    }
+
+    fn card(&self, index: usize) -> Card<'_> {
+        if let Some(library) = &self.library
+            && self.source != Source::Local
+        {
+            let remote = &library.actions[index];
+            let bound = self.config.bindings.get(&remote.key);
+            let action = bound.or(remote.action.as_ref());
+            let hint = if bound.is_some() {
+                "本地绑定".to_owned()
+            } else if action.is_none() {
+                format!("待绑定 · {}", remote.operation)
+            } else {
+                remote.operation.clone()
+            };
+            return Card {
+                name: bound.map_or(&remote.name, |a| &a.name),
+                edit: Slot::Next(remote.key.clone()),
+                action,
+                bound: bound.is_some(),
+                hint: if remote.context.is_empty() {
+                    hint
+                } else {
+                    format!("{hint} · {}", remote.context)
+                },
+            };
+        }
+        let a = &self.config.actions[index];
+        Card {
+            name: &a.name,
+            action: Some(a),
+            edit: Slot::Local(Some(index)),
+            bound: false,
+            hint: String::new(),
+        }
     }
 
     fn pages(&self) -> usize {
@@ -75,7 +193,7 @@ impl Panel {
 
     fn launch(&self, slot: usize) {
         if let Some(&index) = self.indices.get(slot) {
-            send(Event::Run(self.config.actions[index].clone()));
+            send(self.card(index).run());
         }
     }
 
@@ -85,7 +203,8 @@ impl Panel {
         if mods.control || mods.platform || mods.alt {
             if mods.control && !ev.is_held {
                 match key {
-                    "n" => send(Event::Edit(None)),
+                    "n" => send(Event::Edit(Slot::Local(None))),
+                    "r" => send(Event::Sync),
                     "," => send(Event::Config),
                     "q" => send(Event::Quit),
                     _ => return,
@@ -105,10 +224,18 @@ impl Panel {
             }
             "f2" if !ev.is_held => {
                 if let Some(&index) = self.indices.get(self.selected) {
-                    send(Event::Edit(Some(index)));
+                    send(Event::Edit(self.card(index).edit));
                 }
             }
             "enter" if !ev.is_held => self.launch(self.selected),
+            "f6" if self.library.is_some() => self.choose(
+                match self.source {
+                    Source::Scene => Source::All,
+                    Source::All => Source::Local,
+                    Source::Local => Source::Scene,
+                },
+                cx,
+            ),
             "pageup" => self.turn(-1, cx),
             "pagedown" => self.turn(1, cx),
             "tab" => self.turn(if mods.shift { -1 } else { 1 }, cx),
@@ -142,9 +269,13 @@ impl Panel {
         cx.notify();
     }
 
-    fn tile(&self, slot: usize, index: usize, action: &Action) -> impl IntoElement {
+    fn tile(&self, slot: usize, index: usize) -> impl IntoElement {
         let selected = slot == self.selected;
-        let run = action.clone();
+        let card = self.card(index);
+        let edit = card.edit.clone();
+        let run = card.action.cloned();
+        let confirm = matches!(edit, Slot::Next(_)) && !card.bound;
+        let binding = edit.clone();
         div()
             .id(("action", index))
             .relative()
@@ -162,9 +293,25 @@ impl Panel {
             .cursor_pointer()
             .hover(|s| s.bg(rgb(HOVER)).border_color(rgb(ACCENT)))
             .active(|s| s.bg(rgb(0xC7EDE4)))
-            .on_click(move |_, _, _| send(Event::Run(run.clone())))
+            .on_click(move |_, _, _| {
+                send(match &run {
+                    Some(action) => Event::Run(action.clone(), confirm),
+                    None => Event::Edit(binding.clone()),
+                })
+            })
             .on_mouse_up(MouseButton::Right, move |_, _, _| {
-                send(Event::Edit(Some(index)))
+                send(Event::Edit(edit.clone()))
+            })
+            .when(card.bound, |s| {
+                s.child(
+                    div()
+                        .absolute()
+                        .top(px(4.))
+                        .left(px(6.))
+                        .text_size(px(10.))
+                        .text_color(rgb(ACCENT))
+                        .child("本机"),
+                )
             })
             .child(
                 div()
@@ -175,13 +322,24 @@ impl Panel {
                     .text_color(rgb(MUTED))
                     .child(SHORTCUTS[slot % PAGE]),
             )
-            .child(action_icon(action))
+            .when_some(card.action, |s, a| s.child(action_icon(a)))
+            .when(card.action.is_none(), |s| {
+                s.child(
+                    div()
+                        .h(px(26.))
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.))
+                        .text_color(rgb(0x955000))
+                        .child("待绑定"),
+                )
+            })
             .child(
                 div()
                     .max_w(px(86.))
                     .truncate()
                     .text_size(px(14.))
-                    .child(action.name.clone()),
+                    .child(card.name.to_owned()),
             )
     }
 }
@@ -207,11 +365,7 @@ impl Render for Panel {
         {
             let mut line = div().flex().gap(px(8.));
             for (column, &index) in indices.iter().enumerate() {
-                line = line.child(self.tile(
-                    page * PAGE + 4 * row + column,
-                    index,
-                    &self.config.actions[index],
-                ));
+                line = line.child(self.tile(page * PAGE + 4 * row + column, index));
             }
             grid = grid.child(line);
         }
@@ -252,6 +406,21 @@ impl Render for Panel {
             )
             .child(
                 div()
+                    .id("sync")
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .h(px(30.))
+                    .px(px(5.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(LINE)))
+                    .on_click(|_, _, _| send(Event::Sync))
+                    .child(icon("sync", ACCENT, 17.))
+                    .child("拉取"),
+            )
+            .child(
+                div()
                     .id("add")
                     .flex()
                     .items_center()
@@ -263,7 +432,7 @@ impl Render for Panel {
                     .text_color(rgb(0x00645D))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(0xC4E9DD)))
-                    .on_click(|_, _, _| send(Event::Edit(None)))
+                    .on_click(|_, _, _| send(Event::Edit(Slot::Local(None))))
                     .child(icon("add", ACCENT, 16.))
                     .child("添加"),
             )
@@ -312,28 +481,70 @@ impl Render for Panel {
                     .truncate()
                     .when(self.query.is_empty(), |s| s.text_color(rgb(MUTED)))
                     .child(if self.query.is_empty() {
-                        "直接键入拼音或英文搜索".to_owned()
+                        if self.library.is_some() {
+                            "键入字母搜索"
+                        } else {
+                            "直接键入拼音或英文搜索"
+                        }
+                        .to_owned()
                     } else {
                         self.query.clone()
                     }),
             )
-            .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(
+            .when(self.library.is_some(), |mut s| {
+                for (mode, label) in [
+                    (Source::Scene, "场景"),
+                    (Source::All, "全部"),
+                    (Source::Local, "本地"),
+                ] {
+                    s = s.child(
+                        div()
+                            .id(label)
+                            .h(px(25.))
+                            .px(px(7.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .when(self.source == mode, |s| {
+                                s.bg(rgb(HOVER)).text_color(rgb(ACCENT))
+                            })
+                            .hover(|s| s.bg(rgb(LINE)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.choose(mode, cx)))
+                            .child(label),
+                    );
+                }
+                s
+            })
+            .when(self.library.is_none(), |s| {
+                s.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(
+                    if self.query.is_empty() {
+                        self.config.hotkey.clone()
+                    } else {
+                        "Esc  清空".into()
+                    },
+                ))
+            });
+        let hint = self
+            .error
+            .clone()
+            .or_else(|| self.notice.clone())
+            .unwrap_or_else(|| {
+                if self.source != Source::Local
+                    && let Some(&i) = self.indices.get(self.selected)
+                {
+                    let card = self.card(i);
+                    return format!("{} · {}", card.name, card.hint);
+                }
                 if self.query.is_empty() {
-                    self.config.hotkey.clone()
+                    "数字键执行    ·    右键编辑    ·    滚轮翻页".into()
                 } else {
-                    "Esc  清空".into()
-                },
-            ));
-        let hint = self.error.clone().unwrap_or_else(|| {
-            if self.query.is_empty() {
-                "数字键执行    ·    右键编辑    ·    滚轮翻页".into()
-            } else {
-                format!(
-                    "{} 个匹配    ·    方向键选择    ·    回车执行",
-                    self.indices.len()
-                )
-            }
-        });
+                    format!(
+                        "{} 个匹配    ·    方向键选择    ·    回车执行",
+                        self.indices.len()
+                    )
+                }
+            });
         let footer = div()
             .flex()
             .items_center()
@@ -344,6 +555,7 @@ impl Render for Panel {
             .child(
                 div()
                     .flex_1()
+                    .truncate()
                     .when(self.error.is_some(), |s| s.text_color(rgb(0xAB301E)))
                     .child(hint),
             )

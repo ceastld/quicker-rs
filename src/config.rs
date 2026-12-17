@@ -1,6 +1,6 @@
 use crate::keys;
 use serde::{Deserialize, Serialize};
-use std::{fs, io::Write, path::PathBuf};
+use std::{collections::BTreeMap, fs, io::Write, path::PathBuf};
 
 pub const DEFAULT: &str = include_str!("../assets/default.json");
 
@@ -44,7 +44,7 @@ impl Action {
         }
     }
 
-    fn matches(&self, query: &str) -> bool {
+    pub fn matches(&self, query: &str) -> bool {
         if query.is_empty() {
             return true;
         }
@@ -61,6 +61,8 @@ pub struct Config {
     #[serde(default)]
     pub middle_click: bool,
     pub actions: Vec<Action>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bindings: BTreeMap<String, Action>,
 }
 
 impl Config {
@@ -70,7 +72,7 @@ impl Config {
         if keys::parse(&cfg.hotkey)?.modifiers == 0 {
             return Err("全局热键需要至少一个修饰键".into());
         }
-        for (i, action) in cfg.actions.iter().enumerate() {
+        for (i, action) in cfg.actions.iter().chain(cfg.bindings.values()).enumerate() {
             action
                 .validate()
                 .map_err(|e| format!("第 {} 个动作 · {e}", i + 1))?;
@@ -152,6 +154,21 @@ impl Store {
             (None, Some(a)) => next.actions.insert(0, a),
             (None, None) => return Ok(()),
         }
+        self.commit(next)
+    }
+
+    pub fn bind(&mut self, key: String, action: Option<Action>) -> Result<(), String> {
+        let mut next = self.config.clone();
+        if let Some(action) = action {
+            action.validate()?;
+            next.bindings.insert(key, action);
+        } else {
+            next.bindings.remove(&key);
+        }
+        self.commit(next)
+    }
+
+    fn commit(&mut self, next: Config) -> Result<(), String> {
         let current = fs::read_to_string(&self.path).map_err(|e| e.to_string())?;
         if Config::parse(&current)? != self.config {
             return Err("配置已被外部修改，请重新呼出后再编辑".into());
