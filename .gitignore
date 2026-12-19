@@ -1,3 +1,5 @@
 /target/
 /dist/
 /.local/
+/output/playwright/
+/.playwright-cli/

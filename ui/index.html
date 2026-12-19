@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; worker-src blob:; img-src data:">
+<link rel="icon" href="data:image/svg+xml,{{logo}}">
+<title>Quicker Studio · 动作设计器</title>
+<style>{{styles}}</style>
+</head>
+<body>
+<header>
+  <div class="brand"><img src="data:image/svg+xml,{{logo}}" width="33" height="33" alt="">Quicker <b>Studio</b></div>
+  <nav aria-label="切换工作区">
+    <button data-do="design"><i data-i="design"></i>动作设计器</button>
+    <button data-do="execute"><i data-i="terminal"></i>动作执行器</button>
+  </nav>
+  <div class="actions">
+    <button data-do="new" title="新建空白动作"><i data-i="plus"></i><span>新建</span></button>
+    <button data-do="import" title="导入动作 JSON"><i data-i="folder"></i><span>导入</span></button>
+    <button data-do="export" title="导出动作 JSON (Ctrl+S)"><i data-i="download"></i><span>导出</span></button>
+    <span class="divider"></span>
+    <button class="primary" data-do="run"></button>
+  </div>
+</header>
+<main id="workspace"></main>
+<footer><span><b class="dot"></b>Rust 引擎<span class="subtle">WebAssembly</span></span><span id="state"></span><button data-do="sample"><i data-i="reset"></i>恢复示例</button></footer>
+<dialog id="modal"></dialog>
+<input type="file" hidden id="file" accept="application/json,.json">
+<div id="toast" role="status"></div>
+<script type="text/plain" id="wasm">{{wasm}}</script>
+<script type="text/plain" id="worker">{{worker}}</script>
+<script>
+"use strict";
+const sample = {{sample}};
+{{script}}
+</script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/engine"]
-default-members = [".", "crates/engine"]
+members = ["crates/engine", "crates/studio"]
+default-members = [".", "crates/engine", "crates/studio"]
 resolver = "3"
 
 [package]

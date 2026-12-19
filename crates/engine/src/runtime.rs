@@ -5,12 +5,39 @@ use crate::{
     steps,
     value::*,
 };
+#[cfg(target_arch = "wasm32")]
+use browser_clock::{Instant, sleep};
 use std::{
     collections::HashMap,
     sync::{Mutex, atomic::Ordering},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use std::{thread::sleep, time::Instant};
+
+// 浏览器提供单调时钟。预览宿主可推进虚拟时间，避免阻塞工作线程。
+#[cfg(target_arch = "wasm32")]
+mod browser_clock {
+    use std::time::Duration;
+    unsafe extern "C" {
+        fn now_ms() -> f64;
+        fn wait_ms(ms: f64);
+    }
+    pub struct Instant(f64);
+    impl Instant {
+        pub fn now() -> Self {
+            // SAFETY: 仅传递标量，宿主返回从页面启动算起的毫秒数。
+            Self(unsafe { now_ms() })
+        }
+        pub fn elapsed(&self) -> Duration {
+            Duration::from_secs_f64((Self::now().0 - self.0).max(0.0) / 1000.0)
+        }
+    }
+    pub fn sleep(delay: Duration) {
+        // SAFETY: 宿主只消费已验证的非负毫秒数。
+        unsafe { wait_ms(delay.as_secs_f64() * 1000.0) }
+    }
+}
 
 #[derive(Default)]
 pub struct Engine {
@@ -360,11 +387,14 @@ impl<'a> Run<'a> {
         if ms < 0 {
             return Err(Error::step("等待时间不能为负数"));
         }
+        if ms == 0 {
+            return self.check();
+        }
         let start = Instant::now();
         let delay = Duration::from_millis(ms as u64);
         while let Some(left) = delay.checked_sub(start.elapsed()) {
             self.check()?;
-            thread::sleep(left.min(Duration::from_millis(10)));
+            sleep(left.min(Duration::from_millis(10)));
         }
         self.check()
     }
@@ -497,6 +527,7 @@ impl<'a> Run<'a> {
                 |e: Error| e.at(&frame.scope.name, &step.path, &format!("sys:{}", step.op));
             self.tick().map_err(location)?;
             self.steps += 1;
+            let index = self.trace.len();
             if self.options.trace {
                 self.trace.push(Trace {
                     step: self.steps,
@@ -520,6 +551,10 @@ impl<'a> Run<'a> {
                 }
                 self.dispatch(step, frame, &p, depth, in_loop)
             })();
+            if self.options.trace {
+                self.host
+                    .after_step(&self.trace[index], &p.0, &frame.vars, result.as_ref().err());
+            }
             match result {
                 Ok(Flow::Next) => {}
                 Ok(flow) => return Ok(flow),

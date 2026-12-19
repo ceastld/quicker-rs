@@ -2,6 +2,25 @@
 
 Windows 快捷动作面板，使用 Rust、[GPUI](https://www.gpui.rs/) 和 Win32 编写。按 **Ctrl + Alt + Space** 在鼠标旁打开面板，点击动作或按角标对应的键执行。
 
+## Quicker Studio 离线预览
+
+用 Edge 或 Chrome 打开 `dist/Quicker-Studio.html`，在顶部切换 **动作设计器** 和 **动作执行器**。页面内置 Rust 引擎的 WebAssembly 构建，打开后不需要服务、网络或账号。首次从源码构建需要 Rust 和 Node.js 22+。
+
+```powershell
+rustup target add wasm32-unknown-unknown
+node ui/build.mjs
+```
+
+在设计器里选择第 3 步「列表去重」，把右侧的「操作方式」改成「升序排列」。按 **F5** 运行，示例会从返回 4 项变为返回 6 项。点执行轨迹里的第 3 步可以对照输入列表和变量，再点「编辑此步骤」回到设计器。按 **Ctrl + S** 导出 JSON，编辑内容只保留在当前页面，刷新或关闭前请先导出。
+
+![动作设计器](docs/designer.png)
+
+![动作执行器](docs/runner.png)
+
+可从步骤库添加 17 种常用步骤，拖动调整顺序，也可以使用 **Alt + ↑ / ↓**。支持导入包含 `steps` 的动作或包装为 `operationPayload` 的 JSON。部分执行器只有 JSON 编辑方式。详情见 [Studio 说明](ui/README.md)。
+
+预览使用模拟选区和内存剪贴板。按键、通知、网址等桌面操作只显示为事件，等待时间由虚拟时钟推进。只有点击「复制」才会将返回结果复制到系统剪贴板。
+
 ## 动作执行引擎
 
 独立的 [quicker-engine](crates/engine/README.md) 可以直接运行 Quicker 组合动作 JSON。无需启动面板、安装 Node.js 或登录。命令行使用内存宿主，不修改系统剪贴板。

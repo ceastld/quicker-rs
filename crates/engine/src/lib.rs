@@ -141,6 +141,15 @@ pub struct Report {
 
 /// 引擎不直接访问系统。宿主可拒绝读写，默认不提供目录和文件能力。
 pub trait Host {
+    /// 开启 trace 后，在步骤返回时观察已求值的参数和当前作用域。嵌套步骤先返回。
+    fn after_step(
+        &mut self,
+        _step: &Trace,
+        _inputs: &Values,
+        _vars: &Values,
+        _error: Option<&Error>,
+    ) {
+    }
     fn clipboard(&mut self) -> Result<String> {
         Err(Error::step("没有提供剪贴板文本"))
     }
