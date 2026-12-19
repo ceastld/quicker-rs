@@ -60,6 +60,23 @@ fn run(source: &str) -> Result<()> {
 - 文本和数据支持正则提取与替换、拆分、连接、格式化、列表、词典、简单 JSON 路径和部分表格操作。文件能力限于命令行手动授权的目录枚举、文件名、大小与摘要及 CSV 导出。
 - 不执行任意脚本或 C# 表达式，不支持多线程步骤、异步调用、网络请求和启动外部程序。模块名表示已支持部分操作，具体边界见 [steps.rs](src/steps.rs)。未知执行器会在编译时被拒绝，即使位于未进入的分支。运行时仍可能因参数、权限或宿主条件失败。
 
+## 新增步骤
+
+运行 `qk-run modules` 可查看已登记的 56 种步骤。部分步骤只覆盖常用参数。以下是本次新增的 18 种。
+
+| 模块 | 可用范围 |
+| --- | --- |
+| `textcounter`、`charinfo` | UTF-16 字符数、行数、可见字符、汉字数、Unicode 码位，不含拼音 |
+| `numberprocess`、`randomnum`、`newguid` | 数字格式、取整、2、8、10、16 进制转换、左闭右开整数区间、D/N/B/P 格式 GUID |
+| `color`、`enc` | 从 RGB、RGBA 或十六进制颜色读取分量和格式化，文本、Base64、Hex 输入的摘要和 HMAC。未实现加解密 |
+| `getcurrenttime`、`computetime` | 当前时间、Unix 秒与毫秒、时间变量、常用数字日期格式、月末处理、日期加减与时间差。默认使用系统时区，可指定 UTC |
+| `getwindowtitle`、`getactiveprocessinfo`、`getsysinfo` | Windows 前台窗口标题、句柄、类名、进程名及路径、部分窗口属性和系统信息 |
+| `getfolderpath`、`gentempfilepath` | Windows 常用系统目录与随机临时路径，生成路径时不创建文件 |
+| `msgbox`、`playsound` | Windows 标准消息框和系统提示音 |
+| `getclipboardfiles`、`waitclipboardchange` | Windows 剪贴板文件路径列表和带超时的剪贴板变化等待 |
+
+后四行需要 Windows 桌面宿主，命令行与浏览器默认拒绝。执行器对系统输入操作保留原前台窗口检查。新模块可通过 JSON 使用，设计器现有步骤库仍显示 17 种常用表单。
+
 ## 验证
 
 ```powershell

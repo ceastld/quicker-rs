@@ -383,7 +383,7 @@ impl<'a> Run<'a> {
         }
         self.check()
     }
-    fn wait(&self, ms: i64) -> Result<()> {
+    pub(crate) fn wait(&self, ms: i64) -> Result<()> {
         if ms < 0 {
             return Err(Error::step("等待时间不能为负数"));
         }

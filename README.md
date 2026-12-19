@@ -2,6 +2,18 @@
 
 Windows 快捷动作面板，使用 Rust、[GPUI](https://www.gpui.rs/) 和 Win32 编写。按 **Ctrl + Alt + Space** 在鼠标旁打开面板，点击动作或按角标对应的键执行。
 
+## Windows 常驻执行器
+
+双击 **quicker-daemon.exe** 即可启动。第一次可以按 **Ctrl + Alt + F9** 或 **Ctrl + Alt + 鼠标中键**，内置动作会显示当前时间，管理窗口底部会显示执行步数和耗时。使用系统的专注模式时通知可能不弹出。
+
+1. 点击「登录 / 账号」登录 Quicker Next 并拉取数据。已有 Quicker RS 缓存时会自动加载。按名称或 ID 搜索动作，选中后查看支持情况。
+2. 在「快捷键或鼠标组合」里键入 `Ctrl+Alt+K`、`Shift+X1` 等，点击「绑定 / 更新」。需要同一动作使用多个触发方式，点击「新绑定」再填下一组。也可以选择「本地 JSON」打开设计器导出的动作。
+3. 点击「收起到托盘」后切回目标程序触发。左击托盘图标管理绑定，右击可暂停、重载或退出。关闭管理窗口会继续监听。程序不会自行添加开机启动项。
+
+执行器是单独构建的 Rust + Win32 程序，可独立于设计器和 GPUI 面板常驻。组合动作提前编译，触发时由原生线程运行。桌面动作可实际输入按键、文字和修改剪贴板，请只绑定可信动作。鼠标消息会继续传给原应用。
+
+单独构建执行器用 `cargo build --locked --release -p quicker-windows --bin quicker-daemon`。详见 [绑定规则、缓存及联调](crates/windows/README.md)。
+
 ## Quicker Studio 离线预览
 
 用 Edge 或 Chrome 打开 `dist/Quicker-Studio.html`，在顶部切换 **动作设计器** 和 **动作执行器**。页面内置 Rust 引擎的 WebAssembly 构建，打开后不需要服务、网络或账号。首次从源码构建需要 Rust 和 Node.js 22+。
@@ -71,7 +83,7 @@ cargo build --locked --release -p quicker-engine
 
 已接入普通文本、常用单组快捷键、单个 HTTP(S) 网址、无额外参数的启动或打开操作和部分动作链接。组合动作支持多步流程和受限表达式，具体范围见 [引擎文档](crates/engine/README.md)。自定义规则场景和任意脚本执行尚未实现。
 
-如需模拟账号联调，在 Quicker Next 仓库执行 `npm run demo`，选择本机 `http://127.0.0.1:5098` 并使用模拟令牌 `one-shot`。启动模拟服务后，在本仓库执行 `cargo test --locked --release -- --include-ignored` 可同时验证密码和令牌登录。
+如需模拟账号联调，按[联调步骤](crates/windows/README.md#联调)启动本机模拟服务，选择 `http://127.0.0.1:5098` 并使用模拟令牌 `one-shot`。
 
 ## 开始使用
 

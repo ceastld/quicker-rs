@@ -1,6 +1,6 @@
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Chord {
     pub modifiers: u32,
     pub key: u16,

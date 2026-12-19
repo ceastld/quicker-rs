@@ -80,6 +80,13 @@ pub fn convert(ty: &str, v: Value) -> Result<Value> {
             }
         }
         "2" | "boolean" => boolean(&v)?.into(),
+        "6" | "datetime" => {
+            if empty {
+                Value::Null
+            } else {
+                crate::dates::canonical(&text(&v))?.into()
+            }
+        }
         "4" | "list" => Value::Array(list(v)?),
         "13" | "table" => {
             let a = list(v)?;

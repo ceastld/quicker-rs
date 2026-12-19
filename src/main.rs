@@ -1,15 +1,10 @@
 #![windows_subsystem = "windows"]
 
-mod account;
-mod config;
-mod desktop;
 mod editor;
-mod flow;
 mod icons;
-mod keys;
-mod next;
 mod panel;
 mod shell;
+use quicker_windows::{account, config, desktop, flow, keys, next};
 
 use config::{Action, Kind, Store};
 use desktop::{HEIGHT, Target, WIDTH};

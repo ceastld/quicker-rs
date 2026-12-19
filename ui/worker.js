@@ -10,6 +10,9 @@ self.onmessage = async ({ data }) => {
     let virtual = 0;
     const env = {
       now_ms: () => performance.now() + virtual,
+      wall_ms: () => Date.now() + virtual,
+      offset_minutes: (ms) => -new Date(ms).getTimezoneOffset(),
+      random_word: () => crypto.getRandomValues(new Uint32Array(1))[0],
       wait_ms: (ms) => {
         virtual += ms;
       },

@@ -331,6 +331,41 @@ fn csv(rows: &[Value]) -> String {
 pub fn execute(run: &mut Run, step: &Step, p: &Params, param: &str) -> Result<Values> {
     let mut out = Values::new();
     let output = match step.op.as_str() {
+        "textcounter" | "charinfo" | "numberprocess" | "color" | "enc" | "newguid"
+        | "randomnum" => return crate::data::execute(&step.op, p),
+        "getcurrenttime" | "computetime" => return crate::dates::execute(&step.op, p),
+        "waitclipboardchange" => {
+            let seq = run.host.clipboard_sequence()?;
+            let seconds = p.i("maxwaitseconds", 5)?;
+            if !(1..=3600).contains(&seconds) {
+                return Err(Error::step("等待秒数应为 1 至 3600"));
+            }
+            for _ in 0..seconds * 50 {
+                run.wait(20)?;
+                if run.host.clipboard_sequence()? != seq {
+                    return Ok(out);
+                }
+            }
+            return Err(Error::step("剪贴板未发生变化"));
+        }
+        "getwindowtitle"
+        | "getactiveprocessinfo"
+        | "getsysinfo"
+        | "getfolderpath"
+        | "gentempfilepath"
+        | "msgbox"
+        | "playsound"
+        | "getclipboardfiles" => {
+            let result = run.host.desktop(&step.op, &p.0)?;
+            for (key, _) in &step.outputs {
+                if !matches!(key.as_str(), "issuccess" | "errormessage")
+                    && !result.keys().any(|k| k.eq_ignore_ascii_case(key))
+                {
+                    return Err(Error::step(format!("此宿主尚未提供输出 {key}")));
+                }
+            }
+            return Ok(result);
+        }
         "assign" => Some(p.val("input")),
         "compute" => Some(p.val("expression")),
         "numcompare" | "strcompare" => {

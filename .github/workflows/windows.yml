@@ -34,6 +34,7 @@ jobs:
           path: |
             target/release/quicker-rs.exe
             target/release/qk-run.exe
+            target/release/quicker-daemon.exe
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:

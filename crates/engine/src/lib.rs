@@ -1,4 +1,6 @@
 //! 将 Quicker 组合动作 JSON 编译为可复用的程序。系统输入输出由调用方提供。
+mod data;
+mod dates;
 mod expr;
 mod model;
 mod runtime;
@@ -141,6 +143,16 @@ pub struct Report {
 
 /// 引擎不直接访问系统。宿主可拒绝读写，默认不提供目录和文件能力。
 pub trait Host {
+    fn clipboard_sequence(&mut self) -> Result<u32> {
+        Err(Error::new("PERMISSION", "该宿主未开放剪贴板监视"))
+    }
+    /// 仅由已登记的桌面步骤调用，离线宿主不访问系统窗口或文件。
+    fn desktop(&mut self, runner: &str, _inputs: &Values) -> Result<Values> {
+        Err(Error::new(
+            "PERMISSION",
+            format!("步骤 {runner} 需要 Windows 桌面宿主"),
+        ))
+    }
     /// 开启 trace 后，在步骤返回时观察已求值的参数和当前作用域。嵌套步骤先返回。
     fn after_step(
         &mut self,

@@ -1,11 +1,11 @@
 [workspace]
-members = ["crates/engine", "crates/studio"]
-default-members = [".", "crates/engine", "crates/studio"]
+members = ["crates/engine", "crates/studio", "crates/windows"]
+default-members = [".", "crates/engine", "crates/studio", "crates/windows"]
 resolver = "3"
 
 [package]
 name = "quicker-rs"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.95"
 description = "面向 Windows 的可配置快捷动作面板，使用 Rust 与 GPUI 编写"
@@ -14,18 +14,10 @@ repository = "https://github.com/ceastld/quicker-rs"
 publish = false
 
 [dependencies]
-quicker-engine = { path = "crates/engine" }
-clipboard-win = "5.5"
+quicker-windows = { path = "crates/windows" }
 gpui = { version = "0.2.2", default-features = false }
 raw-window-handle = "0.6"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 async-channel = "2"
-tempfile = "3"
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls", "json", "query"] }
-sha2 = "0.10"
-zeroize = "1"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

@@ -1,0 +1,11 @@
+{
+  "operationType": "xAction",
+  "presentation": {"title": "常驻触发测试"},
+  "operationPayload": {
+    "variables": [{"key":"当前时间","type":0}],
+    "steps": [
+      {"stepRunnerKey":"sys:getcurrenttime","inputParams":{"source":"currTime","format":"HH:mm:ss.fff"},"outputParams":{"strValue":"当前时间"}},
+      {"stepRunnerKey":"sys:notify","inputParams":{"title":"Quicker RS · 触发成功","msg":"$$动作已运行于 {当前时间}"}}
+    ]
+  }
+}

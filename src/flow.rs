@@ -62,6 +62,18 @@ impl WindowsHost {
 }
 
 impl Host for WindowsHost {
+    fn desktop(
+        &mut self,
+        runner: &str,
+        inputs: &quicker_engine::Values,
+    ) -> Result<quicker_engine::Values> {
+        crate::system_steps::execute(runner, inputs, &self.target)
+    }
+    fn clipboard_sequence(&mut self) -> Result<u32> {
+        clipboard_win::seq_num()
+            .map(u32::from)
+            .ok_or_else(|| Error::step("无法取得剪贴板序号"))
+    }
     fn clipboard(&mut self) -> Result<String> {
         clipboard_win::get_clipboard_string().map_err(|_| Error::step("无法读取剪贴板纯文本"))
     }
@@ -132,13 +144,22 @@ impl Host for WindowsHost {
 }
 
 pub fn run(engine: &Engine, id: &str, target: Target, owner: isize) -> Result<()> {
+    run_with(engine, id, target, owner, &Options::default()).map(|_| ())
+}
+
+pub fn run_with(
+    engine: &Engine,
+    id: &str,
+    target: Target,
+    owner: isize,
+    opts: &Options,
+) -> Result<quicker_engine::Report> {
     let mut host = WindowsHost { target, owner };
-    engine.run(id, &Options::default(), &mut host)?;
-    Ok(())
+    engine.run(id, opts, &mut host)
 }
 
 /// 本地 JSON 用路径和文件版本复用编译结果。只有用户触发才读取文件。
-fn local_engine(path: &str) -> Result<std::sync::Arc<Engine>> {
+pub fn local_engine(path: &str) -> Result<std::sync::Arc<Engine>> {
     use std::{
         collections::HashMap,
         fs,

@@ -45,8 +45,9 @@ pub fn confirm_open(action: &Action) -> bool {
 
 #[derive(Clone, Default)]
 pub struct Target {
-    hwnd: isize,
-    pid: u32,
+    pub(crate) hwnd: isize,
+    pub(crate) pid: u32,
+    pub(crate) path: String,
     pub app: String,
 }
 
@@ -65,11 +66,12 @@ impl Target {
             let pid = pid(hwnd);
             let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             let mut app = String::new();
+            let mut path = String::new();
             if !process.is_null() {
                 let mut buffer = [0; 1024];
                 let mut len = buffer.len() as u32;
                 if QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut len) != 0 {
-                    let path = String::from_utf16_lossy(&buffer[..len as usize]);
+                    path = String::from_utf16_lossy(&buffer[..len as usize]);
                     app = Path::new(&path)
                         .file_name()
                         .unwrap_or_default()
@@ -81,6 +83,7 @@ impl Target {
             Self {
                 hwnd: hwnd as isize,
                 pid,
+                path,
                 app,
             }
         }
@@ -113,11 +116,11 @@ impl Target {
             Kind::Flow => return Err("组合动作需要执行引擎".into()),
         };
         // 给 Windows 留出恢复焦点和释放呼出热键的时间。绝不强制释放用户按住的键。
-        for _ in 0..50 {
-            thread::sleep(Duration::from_millis(15));
-            if !keys::modifiers_down() {
+        for _ in 0..75 {
+            if !keys::modifiers_down() && self.active() {
                 break;
             }
+            thread::sleep(Duration::from_millis(10));
         }
         if keys::modifiers_down() {
             return Err("修饰键仍按下，动作已取消".into());
@@ -161,6 +164,10 @@ fn origin(pos: i32, start: i32, end: i32, length: i32) -> i32 {
     (pos - length / 2).clamp(start, (end - length).max(start))
 }
 
+#[expect(
+    clippy::not_unsafe_ptr_arg_deref,
+    reason = "HWND 是由系统验证的不透明句柄"
+)]
 pub fn show(hwnd: HWND) {
     unsafe {
         let mut pt = POINT::default();
@@ -183,12 +190,20 @@ pub fn show(hwnd: HWND) {
     }
 }
 
+#[expect(
+    clippy::not_unsafe_ptr_arg_deref,
+    reason = "HWND 是由系统验证的不透明句柄"
+)]
 pub fn visible(hwnd: HWND) -> bool {
     unsafe { IsWindowVisible(hwnd) != 0 }
 }
 pub fn focused(hwnd: HWND) -> bool {
     unsafe { GetForegroundWindow() == hwnd }
 }
+#[expect(
+    clippy::not_unsafe_ptr_arg_deref,
+    reason = "HWND 是由系统验证的不透明句柄"
+)]
 pub fn hide(hwnd: HWND) {
     unsafe {
         ShowWindow(hwnd, SW_HIDE);
