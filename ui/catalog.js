@@ -174,8 +174,12 @@ const specs = {
   stop: ["结束并返回", "return", "rose", { return: ["返回值", V("结果")] }],
   log: ["记录日志", "terminal", "amber", { message: ["日志内容", "记录"] }],
 };
-const op = (s) => (s.stepRunnerKey || "").replace(/^sys:/i, "").toLowerCase();
-const spec = (s) => specs[op(s)] || [op(s) || "未知步骤", "code", "gray", {}];
+const op = (s) => {
+  const key = (s.stepRunnerKey || "").replace(/^sys:/i, "").toLowerCase();
+  return key === "loop" ? "each" : key === "if-only" ? "simpleif" : key;
+};
+const spec = (s) =>
+  op(s) === "subprogram" ? callSpec(s) : specs[op(s)] || [op(s) || "未知步骤", "code", "gray", {}];
 const badge = (s) => `<span class="badge ${spec(s)[2]}">${ico(spec(s)[1], 19)}</span>`;
 const unwrap = (v) => v?.varKey ?? v?.value ?? v;
 const title = (s) =>

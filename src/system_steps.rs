@@ -65,6 +65,19 @@ fn foreground(t: &Target, window: bool) -> Result<Value> {
     if !t.active() {
         return Err(Error::step("前台窗口已改变"));
     }
+    target_info(t, window)
+}
+
+#[cfg(test)]
+pub(crate) fn hidden_target_info(t: &Target, window: bool) -> Result<Value> {
+    let hwnd = t.hwnd as _;
+    if t.pid != std::process::id() || !t.owns(hwnd) || unsafe { IsWindowVisible(hwnd) } != 0 {
+        return Err(Error::step("仅允许测试进程自己的隐藏窗口"));
+    }
+    target_info(t, window)
+}
+
+fn target_info(t: &Target, window: bool) -> Result<Value> {
     let name = Path::new(&t.app)
         .file_stem()
         .unwrap_or_default()

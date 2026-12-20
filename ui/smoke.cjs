@@ -90,6 +90,84 @@ async function verify() {
     await page.getByText("运行成功", { exact: true }).waitFor();
     assert.equal(normalize(await page.locator(".returned").innerText()), "甲\n乙");
     await button("动作设计器").click();
+    const expected = fs
+      .readFileSync(path.join(root, "crates/engine/src/model.rs"), "utf8")
+      .split("];")[0];
+    const keys = [...expected.matchAll(/"([a-z0-9_-]+)"/g)].map((match) => match[1]);
+    assert.deepEqual(
+      (
+        await page
+          .locator("#items button[data-add]")
+          .evaluateAll((rows) => rows.map((el) => el.dataset.add))
+      ).sort(),
+      keys.sort(),
+    );
+    const add = (key) => page.locator('#items [data-add="' + key + '"]').click();
+    const newAction = async (name) => {
+      await button("新建").click();
+      await page.getByLabel("动作名称").fill(name);
+      await page.getByRole("dialog").getByRole("button", { name: "新建" }).click();
+    };
+    const saveModal = () =>
+      page.getByRole("dialog").getByRole("button", { name: "确定", exact: true }).click();
+    await newAction("子程序参数往返");
+    await button("新建子程序").click();
+    await page.locator("#subname").fill("计算总价");
+    await saveModal();
+    for (const [name, output] of [
+      ["单价", false],
+      ["总价", true],
+    ]) {
+      await button("新建变量").click();
+      await page.locator("#varname").fill(name);
+      await page.locator("#vartype").selectOption("1");
+      await page.locator(output ? "#isout" : "#isin").check();
+      await saveModal();
+    }
+    await add("compute");
+    await page.locator('[data-field="expression"]').fill("{单价} * 3");
+    await page.locator('[data-field="output"]').selectOption("总价");
+    await page.locator("#scope").selectOption("-1");
+    await add("subprogram");
+    await page.locator('[data-field="var:单价"]').fill("7");
+    await button("新建并绑定变量 · 总价").click();
+    await saveModal();
+    await add("stop");
+    await page.locator('[data-field="return"]').selectOption("总价");
+    await button(/01 调用子程序/).click();
+    await capture("subprogram");
+    await button("运行 F5").click();
+    await page.getByText("运行成功", { exact: true }).waitFor();
+    assert.equal(await page.locator(".returned").innerText(), "21");
+    await page.locator(".trace").filter({ hasText: "计算表达式" }).click();
+    await button("编辑此步骤").click();
+    assert.equal(await page.locator("#scope").inputValue(), "0");
+    await newAction("离线编辑本地步骤");
+    await page.locator("#query").fill("HTTP");
+    await add("http");
+    await page.locator(".native-note").waitFor();
+    assert.equal(await page.locator('[data-field="body"]').count(), 0);
+    await page.locator('[data-field="method"]').selectOption("POST");
+    await page.locator('[data-field="body"]').waitFor();
+    await capture("http");
+    await button("运行 F5").click();
+    await page.getByText("运行失败", { exact: true }).waitFor();
+    await button("回到设计器").click();
+    await newAction("截图识别文字");
+    await add("screencapture");
+    await page.locator("#query").fill("OCR");
+    await add("basic-ocr");
+    await page.locator(".native-note").waitFor();
+    assert.equal(await page.locator('[data-field="operation"]').inputValue(), "WindowsOcr");
+    assert.equal(await page.locator('[data-field="imgVar"]').inputValue(), "图片");
+    assert.equal(await page.locator('[data-field="content"]').inputValue(), "识别文本");
+    await page.locator('[data-field="lang"]').selectOption("ENG");
+    await capture("ocr");
+    await button("恢复示例").click();
+    await button("动作执行器").click();
+    await page.getByText("运行成功", { exact: true }).waitFor();
+    await button("动作设计器").click();
+    console.log(keys.length + " 项步骤、子程序传参、运行定位、本地模块隔离通过");
     for (const width of [1280, 1024, 768, 390]) {
       await page.setViewportSize({ width, height: 800 });
       for (const name of ["动作执行器", "动作设计器"]) {

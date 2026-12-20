@@ -11,8 +11,7 @@ const examples = {
   inputs: "{}",
 };
 let data = { ...examples };
-const readable = (v) =>
-  v == null ? "" : typeof v === "object" ? JSON.stringify(v, null, 2) : String(v);
+const readable = (v) => (v == null ? "" : typeof v === "object" ? JSON.stringify(v, null, 2) : String(v));
 const brief = (v) =>
   Array.isArray(v)
     ? v.length + " 项"
@@ -73,8 +72,8 @@ function run() {
   }
 }
 function stepFor(f) {
-  const node = rows().find((r) => r.path === f.path)?.s;
-  return f.depth === 1 && node?.stepRunnerKey === f.runner ? node : { stepRunnerKey: f.runner };
+  const node = rows(programs()[runnerScope(f)] ?? rootBody()).find((r) => r.path === f.path)?.s;
+  return node?.stepRunnerKey === f.runner ? node : { stepRunnerKey: f.runner };
 }
 function summary(f) {
   const s = stepFor(f);
@@ -115,7 +114,7 @@ function inputPanel() {
    <label for="testinput">${{ selection: "模拟选中文本", clipboard: "模拟剪贴板文本", param: "动作参数", inputs: "输入变量（JSON 对象）" }[inputTab]}</label>
    <textarea id="testinput" spellcheck="false" ${running ? "readonly" : ""} placeholder="输入测试数据">${esc(data[inputTab])}</textarea>
    <div class="linecount"><small id="lines">${countInput()}</small><button class="link" data-do="clear">清空</button></div>
-   <div class="safety">${ico("shield", 18)}<div><b>本地模拟运行</b><p>输入只在页面内处理。剪贴板、通知和按键操作仅记录为事件。</p></div></div>
+   <div class="safety">${ico("shield", 18)}<div><b>本地模拟运行</b><p>输入只在页面内处理。剪贴板、通知和按键仅模拟。标有“本地”的步骤需导出到本地运行。</p></div></div>
    </aside>`;
 }
 function countInput() {
@@ -141,7 +140,7 @@ function timeline() {
  <div class="summary ${err ? "bad" : !report ? "idle" : ""}"><span class="resultIcon">${ico(err ? "warn" : report ? "check" : "clock", 21)}</span><div><h2>${status}</h2>
  <small>${report ? "已执行 " + frames.length + " 步" + (report.events ? " · " + report.events.length + " 个事件" : "") : "点击运行或按 F5"}</small></div><div class="spacer"></div>
  ${elapsed ? `<div class="elapsed">${ico("clock", 16)} ${esc(elapsed)} ms</div>` : ""}</div>
- ${err ? `<div class="errorbox">${err.path ? "步骤 " + esc(err.path) + " · " : ""}${esc(err.message)} <button class="link" data-do="fix">回到设计器</button></div>` : ""}
+ ${err ? `<div class="errorbox" role="alert">${err.scope ? esc(err.scope) + " · " : ""}${err.path ? "步骤 " + esc(err.path) + " · " : ""}${esc(err.message)}${err.code === "PERMISSION" ? " 此步骤需要本地宿主，请导出动作后运行。" : ""} <button class="link" data-do="fix">回到设计器</button></div>` : ""}
  ${report?.virtual ? `<p>已模拟等待 ${Math.round(report.virtual)} ms</p>` : ""}
  <div class="heading"><h2>执行轨迹</h2><small>${frames.length ? "点击步骤查看快照" : ""}</small></div>
  ${frames
@@ -171,7 +170,7 @@ function resultPanel() {
     );
     return `<aside class="outputPanel"><div class="heading"><button data-do="all" class="link">${ico("prev", 15)}全部结果</button>
   <div class="actions">${btn("prev", "prev", "上一步", current <= 0)}${btn("next", "next", "下一步", current >= report.frames.length - 1)}</div></div>
-  <div class="propname">${badge(s)}<div><h2>${esc(title(s))}</h2><small>步骤 ${esc(f.path)} · ${esc(f.runner)}</small></div></div>
+  <div class="propname">${badge(s)}<div><h2>${esc(title(s))}</h2><small>${f.scope ? esc(f.scope) + " · " : ""}步骤 ${esc(f.path)} · ${esc(f.runner)}</small></div></div>
   ${f.error ? `<p class="errorbox">${esc(f.error.message)}</p>` : ""}
   ${!f.vars ? "<p>快照超过大小限制，已省略。</p>" : `<h3>实际输入</h3>${valuesTable(f.inputs, inputs) || "<small>无输入参数</small>"}<h3>步骤完成时的变量</h3>${valuesTable(f.vars)}`}
   <button data-do="editstep" class="outline wide">${ico("write", 16)}编辑此步骤</button></aside>`;

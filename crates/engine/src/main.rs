@@ -13,7 +13,7 @@ use std::{
 const HELP: &str =
     "qk-run run <动作.json|-> [--inputs JSON] [--param 文本] [--selection 文本] [--clipboard 文本]
     [--library 子程序.json] [--action 动作.json] [--trace] [--max-steps 数量] [--timeout 毫秒]
-    [--allow-dir 只读目录]
+    [--allow-dir 只读顶层目录 | --workspace 工作目录 [--write]] [--allow-origin 网址]
 qk-run modules
 默认在内存中模拟桌面。- 可从标准输入读取动作、选区或剪贴板中的一项。";
 
@@ -43,6 +43,7 @@ fn input(arg: &str, stdin: &mut bool, file: bool) -> Result<String> {
 struct Offline {
     memory: MemoryHost,
     directory: Option<PathBuf>,
+    resources: quicker_engine::native::Resources,
 }
 
 fn denied() -> Error {
@@ -62,6 +63,12 @@ fn regular(meta: &fs::Metadata) -> bool {
     meta.is_file() && !meta.is_symlink()
 }
 impl Host for Offline {
+    fn native_files(&self) -> bool {
+        self.resources.root.is_some()
+    }
+    fn desktop(&mut self, runner: &str, inputs: &Values) -> Result<Values> {
+        self.resources.execute(runner, inputs)
+    }
     fn emit(&mut self, event: &Event) -> Result<()> {
         self.memory.emit(event)
     }
@@ -142,13 +149,20 @@ fn run() -> Result<()> {
     engine.register(&id, root)?;
     let mut options = Options::default();
     let mut host = Offline::default();
+    let mut origins = vec![];
     while let Some(option) = args.next() {
+        if option == "--write" {
+            host.resources.writable = true;
+            continue;
+        }
         if option == "--trace" {
             options.trace = true;
             continue;
         }
         let value = args.next().ok_or_else(|| invalid("缺少参数值"))?;
         match option.as_str() {
+            "--workspace" => host.resources.root = Some(PathBuf::from(value)),
+            "--allow-origin" => origins.push(value),
             "--inputs" => {
                 let json = if let Some(p) = value.strip_prefix('@') {
                     input(p, &mut stdin, true)?
@@ -187,6 +201,19 @@ fn run() -> Result<()> {
             _ => return Err(invalid(&format!("未知参数 {option}"))),
         }
     }
+    if host.resources.root.is_some() && host.directory.is_some() {
+        return Err(invalid("--workspace 与 --allow-dir 不能同时使用"));
+    }
+    if host.resources.writable && host.resources.root.is_none() {
+        return Err(invalid("--write 需要明确指定 --workspace"));
+    }
+    let mut grants = quicker_engine::native::Resources::for_run(&options);
+    grants.root = host.resources.root.take();
+    grants.writable = host.resources.writable;
+    for url in origins {
+        grants.allow_origin(&url)?
+    }
+    host.resources = grants;
     let mut result = engine.run(&id, &options, &mut host)?;
     for step in &result.trace {
         eprintln!("{}", serde_json::to_string(step).unwrap());

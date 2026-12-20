@@ -59,7 +59,7 @@ pub fn parse(value: &str) -> Result<Chord, String> {
     Ok(Chord { modifiers, key })
 }
 
-fn input(vk: u16, scan: u16, flags: u32) -> INPUT {
+pub(crate) fn input(vk: u16, scan: u16, flags: u32) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {

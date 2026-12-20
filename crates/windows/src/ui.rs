@@ -16,6 +16,8 @@ pub const COMMAND: u32 = WM_APP + 21;
 pub const READY: u32 = WM_APP + 22;
 pub const MANAGE: usize = 500;
 pub const EXIT: usize = 501;
+pub const PICK: usize = 502;
+pub const STUDIO: usize = 503;
 pub const ACCOUNT: usize = 402;
 pub const SYNC: usize = 403;
 pub const FILE: usize = 405;
@@ -68,6 +70,7 @@ impl Ui {
             SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon as _);
             for s in [
                 "Ctrl+Alt+F9",
+                "Ctrl+Alt+Q",
                 "Ctrl+Alt+K",
                 "Ctrl+Shift+Space",
                 "Ctrl+Alt+Middle",
@@ -77,6 +80,10 @@ impl Ui {
                 "Shift+X1",
                 "Ctrl+WheelUp",
                 "Ctrl+WheelDown",
+                "Right:UD",
+                "Middle:DR",
+                "X2:Double",
+                "Right:Hold",
             ] {
                 SendDlgItemMessageW(hwnd, 409, CB_ADDSTRING, 0, wide(s).as_ptr() as _);
             }
@@ -92,12 +99,6 @@ impl Ui {
                 wide("搜索名称或动作 ID").as_ptr() as _,
             );
             Ok(ui)
-        }
-    }
-    pub fn show(self) {
-        unsafe {
-            ShowWindow(self.0, SW_RESTORE);
-            SetForegroundWindow(self.0);
         }
     }
     pub fn hide(self) {
@@ -193,6 +194,8 @@ impl Ui {
                 return 0;
             }
             for (key, label) in [
+                (PICK, "快捷动作面板"),
+                (STUDIO, "打开动作设计器"),
                 (MANAGE, "管理动作与触发"),
                 (SYNC, "拉取 Next 动作"),
                 (RELOAD, "重载配置与本地动作"),

@@ -1,5 +1,7 @@
 #pragma code_page(65001)
 #include <windows.h>
+#include "interaction.rc"
+#include "progress.rc"
 1 ICON "assets/app.ico"
 1 RT_MANIFEST "assets/app.manifest"
 
@@ -92,7 +94,7 @@ BEGIN
     COMBOBOX 409, 12, 232, 182, 130, CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP
     EDITTEXT 410, 202, 232, 143, 18, ES_AUTOHSCROLL
     EDITTEXT 411, 353, 232, 159, 18, ES_AUTOHSCROLL
-    LTEXT "可直接键入 Ctrl+Alt+K 或 Shift+X1。鼠标事件仍会传给原应用。参数保存在本机，请勿填写密码。", -1, 12, 257, 500, 16
+    LTEXT "示例   Ctrl+Alt+K、Shift+X1、Right:UD（按住右键上划再下划）。鼠标事件透传。参数明文保存。", -1, 12, 257, 500, 16
     PUSHBUTTON "绑定 / 更新", 412, 12, 276, 81, 21
     PUSHBUTTON "移除绑定", 413, 100, 276, 71, 21
     PUSHBUTTON "重载配置", 414, 178, 276, 71, 21

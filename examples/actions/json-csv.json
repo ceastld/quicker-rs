@@ -1,0 +1,90 @@
+{
+  "id": "json-csv",
+  "operationType": "xAction",
+  "presentation": {
+    "title": "剪贴板 JSON 转 CSV"
+  },
+  "operationPayload": {
+    "variables": [
+      {
+        "key": "原文",
+        "type": 0
+      },
+      {
+        "key": "表格",
+        "type": 13
+      },
+      {
+        "key": "行数",
+        "type": 12,
+        "isOutput": true
+      },
+      {
+        "key": "结果",
+        "type": 0,
+        "isOutput": true
+      }
+    ],
+    "steps": [
+      {
+        "stepRunnerKey": "sys:getclipboardtext",
+        "inputParams": {},
+        "outputParams": {
+          "output": "原文"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:tableoperation",
+        "inputParams": {
+          "type": "importJson",
+          "table": {
+            "varKey": "表格"
+          },
+          "dataText": {
+            "varKey": "原文"
+          }
+        },
+        "outputParams": {
+          "rowCount": "行数"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:if",
+        "inputParams": {
+          "condition": "$={行数} > 0"
+        },
+        "ifSteps": [
+          {
+            "stepRunnerKey": "sys:tableoperation",
+            "inputParams": {
+              "type": "export_text",
+              "table": {
+                "varKey": "表格"
+              }
+            },
+            "outputParams": {
+              "csvExportData": "结果"
+            }
+          },
+          {
+            "stepRunnerKey": "sys:writeclipboard",
+            "inputParams": {
+              "type": "text",
+              "text": {
+                "varKey": "结果"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "stepRunnerKey": "sys:stop",
+        "inputParams": {
+          "return": {
+            "varKey": "结果"
+          }
+        }
+      }
+    ]
+  }
+}

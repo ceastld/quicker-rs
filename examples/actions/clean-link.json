@@ -1,0 +1,223 @@
+{
+  "id": "clean-link",
+  "operationType": "xAction",
+  "presentation": {
+    "title": "去掉选中链接的跟踪参数"
+  },
+  "operationPayload": {
+    "variables": [
+      {
+        "key": "链接",
+        "type": 0
+      },
+      {
+        "key": "结果",
+        "type": 0,
+        "isOutput": true
+      }
+    ],
+    "steps": [
+      {
+        "stepRunnerKey": "sys:getselectedtext",
+        "inputParams": {
+          "trim": true
+        },
+        "outputParams": {
+          "output": "链接"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:subprogram",
+        "inputParams": {
+          "subProgram": "normalize-web-link",
+          "var:链接": {
+            "varKey": "链接"
+          }
+        },
+        "outputParams": {
+          "var:结果": "结果"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:writeclipboard",
+        "inputParams": {
+          "type": "text",
+          "text": {
+            "varKey": "结果"
+          }
+        }
+      },
+      {
+        "stepRunnerKey": "sys:stop",
+        "inputParams": {
+          "return": {
+            "varKey": "结果"
+          }
+        }
+      }
+    ],
+    "subPrograms": [
+      {
+        "id": "normalize-web-link",
+        "name": "保留业务参数和锚点",
+        "variables": [
+          {
+            "key": "主体",
+            "type": 0
+          },
+          {
+            "key": "查询",
+            "type": 0
+          },
+          {
+            "key": "锚点",
+            "type": 0
+          },
+          {
+            "key": "参数",
+            "type": 4
+          },
+          {
+            "key": "当前参数",
+            "type": 0
+          },
+          {
+            "key": "保留项",
+            "type": 4
+          },
+          {
+            "key": "结果",
+            "type": 0,
+            "isOutput": true
+          },
+          {
+            "key": "链接",
+            "type": 0,
+            "isInput": true,
+            "defaultValue": ""
+          }
+        ],
+        "steps": [
+          {
+            "stepRunnerKey": "sys:regexextract",
+            "inputParams": {
+              "data": {
+                "varKey": "链接"
+              },
+              "pattern": "^(https?://[^?#\\s]+)(?:\\?([^#\\s]*))?(#\\S*)?$",
+              "getGroup": 1,
+              "ignoreCase": true
+            },
+            "outputParams": {
+              "match1": "主体",
+              "match2": "查询",
+              "match3": "锚点"
+            }
+          },
+          {
+            "stepRunnerKey": "sys:splitstring",
+            "inputParams": {
+              "data": {
+                "varKey": "查询"
+              },
+              "separator": "&",
+              "removeEmpty": true
+            },
+            "outputParams": {
+              "output": "参数"
+            }
+          },
+          {
+            "stepRunnerKey": "sys:each",
+            "inputParams": {
+              "input": {
+                "varKey": "参数"
+              }
+            },
+            "outputParams": {
+              "item": "当前参数"
+            },
+            "ifSteps": [
+              {
+                "stepRunnerKey": "sys:strreplace",
+                "inputParams": {
+                  "input": {
+                    "varKey": "当前参数"
+                  },
+                  "old": "^(?:utm_[^=]*|gclid|fbclid|msclkid|dclid)(?:=.*)?$",
+                  "new": "",
+                  "useRegex": true,
+                  "replaceEscapes": false,
+                  "ignoreCase": true
+                },
+                "outputParams": {
+                  "output": "当前参数"
+                }
+              },
+              {
+                "stepRunnerKey": "sys:if",
+                "inputParams": {
+                  "condition": "$={当前参数} != \"\""
+                },
+                "ifSteps": [
+                  {
+                    "stepRunnerKey": "sys:listoperations",
+                    "inputParams": {
+                      "type": "append",
+                      "list": {
+                        "varKey": "保留项"
+                      },
+                      "item": {
+                        "varKey": "当前参数"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "stepRunnerKey": "sys:joinlist",
+            "inputParams": {
+              "list": {
+                "varKey": "保留项"
+              },
+              "separator": "&"
+            },
+            "outputParams": {
+              "output": "查询"
+            }
+          },
+          {
+            "stepRunnerKey": "sys:if",
+            "inputParams": {
+              "condition": "$={查询} != \"\""
+            },
+            "ifSteps": [
+              {
+                "stepRunnerKey": "sys:assign",
+                "inputParams": {
+                  "input": "$${主体}?{查询}{锚点}"
+                },
+                "outputParams": {
+                  "output": "结果"
+                }
+              }
+            ],
+            "elseSteps": [
+              {
+                "stepRunnerKey": "sys:assign",
+                "inputParams": {
+                  "input": "$${主体}{锚点}"
+                },
+                "outputParams": {
+                  "output": "结果"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

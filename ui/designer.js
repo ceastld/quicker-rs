@@ -1,4 +1,4 @@
-function rows() {
+function rows(scope = body()) {
   const result = [];
   function visit(block, prefix = "", depth = 0) {
     block.forEach((s, index) => {
@@ -8,21 +8,27 @@ function rows() {
       if (s.elseSteps) visit(s.elseSteps, path + "·否则.", depth + 1);
     });
   }
-  visit(body().steps);
+  visit(scope.steps);
   return result;
 }
 function library(query = "") {
-  const filter = query.trim().toLowerCase();
+  const filter = query.trim().toLowerCase().replace(/^sys:/, "");
   return (
     groups
       .map(([label, keys]) => {
         const matches = keys.filter((k) =>
-          (label + specs[k][0] + k + (k === "listoperations" ? "去重排序" : ""))
+          (
+            label +
+            specs[k][0] +
+            k +
+            (desktopOnly.has(k) ? "本地" : "") +
+            (k === "listoperations" ? "去重排序" : "")
+          )
             .toLowerCase()
             .includes(filter),
         );
         return matches.length
-          ? `<section><h3>${label}</h3>${matches.map((k) => `<button data-add="${k}" draggable="true" title="添加${specs[k][0]}">${badge({ stepRunnerKey: k })}${specs[k][0]}${ico("plus", 16)}</button>`).join("")}</section>`
+          ? `<section><h3>${label}</h3>${matches.map((k) => `<button data-add="${k}" draggable="true" title="添加${specs[k][0]}">${badge({ stepRunnerKey: k })}${specs[k][0]}${desktopOnly.has(k) ? '<small aria-hidden="true" class="native">本地</small>' : ""}${ico("plus", 16)}</button>`).join("")}</section>`
           : "";
       })
       .join("") || '<p class="empty">未找到匹配的步骤</p>'
@@ -33,13 +39,19 @@ function sketch(s) {
   const p = s.inputParams || {},
     o = s.outputParams || {};
   const src = p.list ?? p.data ?? p.text ?? p.return ?? p.content ?? p.input;
-  const to = unwrap(o.output ?? o.value ?? o.matches);
+  const to = unwrap(o.output ?? o.value ?? o.matches ?? Object.values(o)[0]);
   let from = src?.varKey ? pill(src.varKey) : "";
-  if (op(s) === "if") return `<code>${esc(String(unwrap(p.condition)).replace(/^\$=/, ""))}</code>`;
+  if (op(s) === "subprogram") return esc(findProgram(callKey(s))?.name || "选择子程序");
+  if (op(s) === "comment") return esc(unwrap(p.note));
+  if (["if", "simpleif"].includes(op(s)))
+    return `<code>${esc(String(unwrap(p.condition)).replace(/^\$=/, ""))}</code>`;
   if (op(s) === "repeat") return `重复 ${esc(unwrap(p.count))} 次`;
   if (op(s) === "notify") return esc(String(unwrap(p.msg) || "").replace(/^\$\$/, ""));
   if (op(s) === "log") return esc(unwrap(p.message));
-  return from + (to ? ico("arrow", 14) + pill(to) : "") || esc(unwrap(src) || "");
+  return (
+    from + (to ? ico("arrow", 14) + pill(to) : "") ||
+    esc(unwrap(src ?? p.path ?? p.prompt ?? p.title ?? p.expression ?? p.url ?? p.type) || "")
+  );
 }
 function canvas() {
   const tree = rows();
@@ -60,7 +72,7 @@ function canvas() {
         <span class="sketch">${sketch(s)}</span>${s.disabled || s.enabled === false ? "<small>已停用</small>" : ""}${ico("grip", 17)}
        </button>
        ${hasBranch ? branch("ifSteps", op(s) === "if" ? "条件成立" : "执行步骤") : ""}
-       ${s.elseSteps?.length ? branch("elseSteps", "否则") : ""}
+       ${op(s) === "if" || s.elseSteps?.length ? branch("elseSteps", "否则") : ""}
        </div>`;
       })
       .join("");
@@ -75,8 +87,14 @@ const options = (items, current) =>
     )
     .join("");
 function field(s, key, [label, def, choices], out = false) {
-  const entry = out ? s.outputParams?.[key] : (s.inputParams?.[key] ?? def);
+  label = esc(label);
+  const entry = out ? param(s.outputParams, key) : (param(s.inputParams, key) ?? def);
   const v = unwrap(entry);
+  const missing =
+    (out || entry?.varKey) &&
+    v &&
+    !body().variables.some((x) => x.key === v) &&
+    !["quicker_in_param", "[cliptext]"].includes(v);
   const attrs = `data-field="${esc(key)}" data-direction="${out ? "out" : "in"}"`;
   const vars = Object.fromEntries(
     body().variables.map((x) => [x.key, x.key + "  ·  " + (kinds[x.type] || "通用")]),
@@ -85,21 +103,23 @@ function field(s, key, [label, def, choices], out = false) {
   if (out || entry?.varKey) {
     control = `<select ${attrs} data-var="1">${out ? '<option value="">不保存</option>' : ""}${v && !Object.hasOwn(vars, v) ? options({ [v]: v + "（未声明）" }, v) : ""}${options(vars, v)}</select>`;
   } else if (choices) {
-    control = `<select ${attrs}>${options(choices, v)}</select>`;
+    control = `<select ${attrs}>${v && !Object.hasOwn(choices, v) ? options({ [v]: v }, v) : ""}${options(choices, v)}</select>`;
   } else if (typeof def === "boolean") {
-    return `<label class="toggle">${label}<input type="checkbox" ${attrs} ${v ? "checked" : ""}></label>`;
+    return `<label class="toggle">${label}<input type="checkbox" ${attrs} ${/^(1|true)$/i.test(String(v)) ? "checked" : ""}></label>`;
   } else if (typeof def === "number") {
-    control = `<input type="number" ${attrs} value="${esc(v)}">`;
+    control = `<input type="number" step="any" ${attrs} value="${esc(v)}">`;
   } else {
-    const text = key === "separator" ? String(v).replace(/\r/g, "\\r").replace(/\n/g, "\\n") : v;
-    control = `<textarea rows="${key === "pattern" || key === "condition" ? 2 : 1}" ${attrs} spellcheck="false">${esc(text)}</textarea>`;
+    const text =
+      key === "separator" ? String(v).replace(/\r/g, "\\r").replace(/\n/g, "\\n") : readable(v);
+    control = `<textarea rows="${["pattern", "condition", "items", "content", "sql", "body", "formDef", "formForDictDef", "dynamicFormForDictDef", "menuData", "note"].includes(key) ? 3 : 1}" ${attrs} spellcheck="false">${esc(text)}</textarea>`;
   }
+  const create = `<button data-bind="${esc(key)}" data-out="${out ? 1 : 0}" title="新建并绑定变量" aria-label="新建并绑定变量 · ${label}">${ico("plus", 16)}</button>`;
   const toggle = out
-    ? btn("addvar", "plus", "新建变量")
-    : choices || typeof def === "number"
+    ? create
+    : choices
       ? ""
-      : `<button class="link" data-kind="${esc(key)}">${entry?.varKey ? "改为文本" : "选择变量"}</button>`;
-  return `<div class="field"><div class="field-title"><label for="f-${out}-${key}">${label}</label>${toggle}</div>${control.replace("data-field=", `id="f-${out}-${key}" data-field=`)}${key === "separator" ? "<small>用 \\n 表示换行，\\r\\n 表示 Windows 换行</small>" : ""}</div>`;
+      : `<button class="link" data-kind="${esc(key)}">${entry?.varKey ? "改为常量" : "选择变量"}</button>${entry?.varKey ? create : ""}`;
+  return `<div class="field"><div class="field-title"><label for="f-${out}-${esc(key)}">${label}</label>${toggle}</div>${control.replace("data-field=", `id="f-${out}-${esc(key)}" data-field=`)}${missing ? '<small class="invalid">变量未声明，请重新绑定或新建。</small>' : ""}${key === "separator" ? "<small>用 \\n 表示换行，\\r\\n 表示 Windows 换行</small>" : ""}</div>`;
 }
 function props() {
   const r = rows()[selected];
@@ -110,7 +130,7 @@ function props() {
       `<div class="inspector">${body()
         .variables.map(
           (v, n) =>
-            `<div class="varitem">${ico("variable")}<b>${esc(v.key)}</b><small>${esc(kinds[v.type] || v.type)} ${v.isOutput ? " · 输出" : ""}</small>${btn("var-" + n, "write", "编辑变量")}</div>`,
+            `<div class="varitem">${ico("variable")}<b>${esc(v.key)}</b><small>${esc(kinds[v.type] || v.type)} ${v.isInput ? " · 输入" : ""}${v.isOutput ? " · 输出" : ""}</small>${btn("var-" + n, "write", "编辑变量")}</div>`,
         )
         .join("")}<button class="outline wide" data-do="addvar">${ico("plus")}新建变量</button></div>`
     );
@@ -118,15 +138,19 @@ function props() {
   const { s, block, index } = r,
     [name, , , inputs, outputs] = spec(s);
   const fields = Object.entries(inputs)
+    .filter(([key]) => applies(s, key))
     .map(([key, d]) => field(s, key, d))
     .join("");
   return (
     tabs +
     `<div class="inspector">
    <div class="propname">${badge(s)}<div><h2>${esc(name)}</h2><small>${esc(s.stepRunnerKey)}</small></div><label title="启用步骤"><input aria-label="启用步骤" type="checkbox" id="enabled" ${!s.disabled && s.enabled !== false ? "checked" : ""}></label></div>
+   ${desktopOnly.has(op(s)) ? `<div class="native-note">${ico("shield", 16)}需要本地执行。浏览器仅支持编辑和导出此步骤。</div>` : ""}
+   ${op(s) === "subprogram" && !programs().length ? '<button data-do="newSub" class="outline wide">新建子程序</button>' : ""}
+   ${instructions[op(s)] ? `<small class="hint">${esc(instructions[op(s)])}</small>` : ""}
    ${fields ? "<h3>输入参数</h3>" + fields : ""}
    ${
-     outputs
+     outputs && Object.keys(outputs).length
        ? "<h3>输出变量</h3>" +
          Object.entries(outputs)
            .map(([k, d]) => field(s, k, d, true))
@@ -143,7 +167,7 @@ function designer() {
  <section class="board">
   <div class="toolbar"><button data-do="rename" title="修改动作名称"><h2>${esc(actionName())}</h2>${ico("write", 15)}</button><small>${rows().length} 个步骤</small><div class="spacer"></div>
   ${btn("undo", "undo", "撤销 (Ctrl+Z)", !past.length)}${btn("redo", "redo", "重做 (Ctrl+Y)", !future.length)}<span class="divider"></span><button data-do="json">${ico("code", 17)} JSON</button></div>
-  <div id="canvas">${canvas()}</div></section>
+  ${scopeToolbar()}<div id="canvas">${canvas()}</div></section>
  <aside class="side">${props()}</aside>`;
 }
 function add(key, where) {
@@ -152,23 +176,36 @@ function add(key, where) {
   change(() => {
     const vars = body().variables;
     const ensure = (name, type) => {
-      if (!vars.some((v) => v.key === name)) vars.push({ key: name, type });
-      return name;
+      let candidate = name;
+      for (let n = 2; ; n++) {
+        const existing = vars.find((v) => v.key === candidate);
+        if (!existing) {
+          vars.push({ key: candidate, type });
+          return candidate;
+        }
+        if (existing.type === type) return candidate;
+        candidate = name + n;
+      }
     };
-    for (const [k, [, v]] of Object.entries(inputs)) {
+    for (const [k, def] of Object.entries(inputs)) {
+      const v = def[1];
       if (v?.varKey) {
-        const type = k === "list" ? 4 : 0;
-        const name = vars.find((x) => x.key === v.varKey)?.key || vars.find((x) => x.type === type)?.key;
-        s.inputParams[k] = V(name || ensure(v.varKey, type));
-      } else s.inputParams[k] = v;
+        const prev = suggestedVariable(def);
+        const choice = key === "stop" ? vars.find((x) => x.key === "结果") || vars.at(-1) : prev;
+        s.inputParams[k] = V(choice?.key || ensure(v.varKey, variableType(def)));
+      } else if (k === "subProgram")
+        s.inputParams[k] = programs().length ? programKey(programs()[0]) : "";
+      else s.inputParams[k] = v;
     }
     for (const [k, [, type, name]] of Object.entries(outputs || {}))
-      s.outputParams[k] = ensure(name, type);
+      if (name) s.outputParams[k] = ensure(name, type);
     if (key === "if") {
-      ensure("行数", 12);
-      s.ifSteps = [];
+      const boolean = vars.find((v) => v.type === 2);
+      if (boolean) s.inputParams.condition = V(boolean.key);
+      else if (!vars.some((v) => v.key === "行数")) s.inputParams.condition = "$=true";
     }
-    if (key === "repeat") s.ifSteps = [];
+    if (key === "form") ensure("姓名", 0);
+    if (["if", "repeat", "group", "simpleif", "each"].includes(key)) s.ifSteps = [];
     insert(s, where);
   });
 }
@@ -193,11 +230,24 @@ function editField(el) {
   let value = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
   if (k === "separator" && !el.dataset.var && !s.inputParams?.escapeSeparator)
     value = value.replace(/\\r/g, "\r").replace(/\\n/g, "\n");
-  change(() => {
-    if (el.id === "enabled") {
-      s.disabled = !el.checked;
-      delete s.enabled;
-    } else if (el.dataset.direction === "out") (s.outputParams ??= {})[k] = value;
-    else (s.inputParams ??= {})[k] = el.dataset.var ? V(value) : value;
-  }, true);
+  change(
+    () => {
+      if (el.id === "enabled") {
+        s.disabled = !el.checked;
+        delete s.enabled;
+      } else if (k === "subProgram") {
+        s.inputParams = { subProgram: value };
+        s.outputParams = {};
+        delete s.subProgram;
+      } else {
+        const out = el.dataset.direction === "out";
+        const params = (s[out ? "outputParams" : "inputParams"] ??= {});
+        const id = parameterKey(params, k);
+        if (out && !value) delete params[id];
+        else params[id] = !out && el.dataset.var ? V(value) : value;
+      }
+    },
+    k !== "subProgram" && k !== fieldModes[op(s)]?.[0],
+    el.matches("textarea") ? el : undefined,
+  );
 }

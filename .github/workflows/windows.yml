@@ -28,6 +28,11 @@ jobs:
         run: cargo build --locked --release --workspace
       - name: 构建离线动作设计器和执行器
         run: node ui/build.mjs
+      - name: 验证步骤索引和示例动作
+        run: |
+          node --test tools/module-coverage.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/check-examples.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: quicker-rs-windows-x64
@@ -35,6 +40,10 @@ jobs:
             target/release/quicker-rs.exe
             target/release/qk-run.exe
             target/release/quicker-daemon.exe
+            target/release/quicker-ui.exe
+            dist/Quicker-Studio.html
+            examples/actions/
+            LICENSE
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:

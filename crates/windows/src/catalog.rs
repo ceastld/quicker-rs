@@ -9,6 +9,7 @@ use std::{collections::HashMap, path::Path, sync::Arc};
 
 #[derive(Clone)]
 pub enum Plan {
+    Panel,
     Basic(Action),
     Flow(Arc<Engine>, String),
 }
@@ -21,13 +22,17 @@ impl Plan {
         options: Options,
     ) -> Result<usize, String> {
         match self {
+            Self::Panel => Err("面板必须由界面线程调度".into()),
             Self::Basic(a) => {
                 if !param.is_empty() {
                     return Err("普通动作不接收组合动作参数".into());
                 }
+                let run = quicker_engine::native::Resources::for_run(&options);
+                run.check().map_err(|e| e.to_string())?;
                 if a.kind == Kind::Open && !desktop::confirm_open(&a) {
                     return Err("已取消打开目标".into());
                 }
+                run.check().map_err(|e| e.to_string())?;
                 target.run(a)?;
                 Ok(1)
             }
@@ -52,18 +57,26 @@ pub struct Choice {
     pub detail: String,
     pub plan: Option<Plan>,
 }
+
 pub struct Catalog {
+    profile: Option<std::path::PathBuf>,
+    file_apps: HashMap<String, Vec<String>>,
     pub list: Vec<Choice>,
     index: HashMap<String, usize>,
     routes: HashMap<Trigger, HashMap<String, usize>>,
 }
 impl Catalog {
     pub fn new(state: Option<&next::State>, cfg: &Config) -> Self {
+        Self::with_profile(state, cfg, None)
+    }
+    pub fn with_profile(state: Option<&next::State>, cfg: &Config, profile: Option<&Path>) -> Self {
         let mut engine = Engine::new();
         let p = Program::compile(include_str!("../../../assets/resident-demo.json"))
             .expect("内置动作格式");
         engine.register("ready", p).unwrap();
         let mut c = Self {
+            profile: profile.map(Path::to_path_buf),
+            file_apps: HashMap::new(),
             list: Vec::new(),
             index: HashMap::new(),
             routes: HashMap::new(),
@@ -73,6 +86,12 @@ impl Catalog {
             title: "触发测试 · 显示当前时间".into(),
             detail: "内置动作 · 仅显示本机时间通知，不写入文本。".into(),
             plan: Some(Plan::Flow(Arc::new(engine), "ready".into())),
+        });
+        c.push(Choice {
+            key: crate::bindings::PANEL.into(),
+            title: "打开快捷动作面板".into(),
+            detail: "在鼠标附近显示当前应用和通用动作，支持搜索和翻页。".into(),
+            plan: Some(Plan::Panel),
         });
         if let Some(state) = state {
             for a in &state.library.actions {
@@ -100,6 +119,48 @@ impl Catalog {
                 c.file(path);
             }
         }
+        // 以稳定的动作身份关联本地配置，重排条目不能让旧快捷键执行另一个动作。
+        let source = profile
+            .map(|p| p.join("actions.json"))
+            .filter(|p| p.exists());
+        let raw = source
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_else(|| quicker_windows::config::DEFAULT.to_owned());
+        if let Ok(local) = quicker_windows::config::Config::parse(&raw) {
+            use sha2::{Digest, Sha256};
+            for item in local.actions {
+                if item.kind == Kind::Flow {
+                    c.file(&item.value);
+                    c.file_apps
+                        .entry(format!("file:{}", item.value))
+                        .or_default()
+                        .push(item.app);
+                    continue;
+                }
+                let key = format!(
+                    "local:{:x}",
+                    Sha256::digest(serde_json::to_vec(&item).unwrap())
+                );
+                if c.get(&key).is_some() {
+                    continue;
+                }
+                c.push(Choice {
+                    key,
+                    title: item.name.clone(),
+                    detail: format!(
+                        "{}   {}   {}",
+                        item.app,
+                        item.alias,
+                        if item.kind == Kind::Keys {
+                            &item.value
+                        } else {
+                            ""
+                        }
+                    ),
+                    plan: Some(Plan::Basic(item)),
+                })
+            }
+        }
         c.route(cfg);
         c
     }
@@ -119,7 +180,7 @@ impl Catalog {
             .to_string_lossy()
             .into_owned();
         let res = if Path::new(path).is_absolute() && path.to_ascii_lowercase().ends_with(".json") {
-            flow::local_engine(path).map_err(|e| e.to_string())
+            flow::local_engine_in(path, self.profile.as_deref()).map_err(|e| e.to_string())
         } else {
             Err("仅支持绝对路径的 JSON 文件".into())
         };
@@ -134,6 +195,13 @@ impl Catalog {
     }
     pub fn get(&self, key: &str) -> Option<&Choice> {
         self.index.get(key).map(|&i| &self.list[i])
+    }
+    /// 同一文件可能在 actions.json 的多个应用下出现，未指定应用的条目全局可见。
+    pub fn file_matches(&self, key: &str, app: &str) -> bool {
+        self.file_apps.get(key).is_none_or(|apps| {
+            apps.iter()
+                .any(|name| name.is_empty() || name.eq_ignore_ascii_case(app))
+        })
     }
     pub fn active(&self, cfg: &Config) -> Vec<(Trigger, String)> {
         cfg.bindings
@@ -167,5 +235,25 @@ impl Catalog {
         let c = self.get(&b.target)?;
         c.plan.as_ref()?;
         Some((c, b.param.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn canceled_basic_plan_never_reaches_desktop() {
+        let action = Action {
+            name: "测试".into(),
+            alias: String::new(),
+            app: String::new(),
+            kind: Kind::Text,
+            value: String::new(),
+        };
+        let opts = Options::default();
+        opts.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let result = Plan::Basic(action).run(String::new(), Target::default(), 0, opts);
+        assert_eq!(result.unwrap_err(), "动作已取消");
     }
 }

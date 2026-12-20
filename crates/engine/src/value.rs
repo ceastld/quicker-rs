@@ -80,6 +80,13 @@ pub fn convert(ty: &str, v: Value) -> Result<Value> {
             }
         }
         "2" | "boolean" => boolean(&v)?.into(),
+        "3" | "image" => match v {
+            Value::Null => Value::Null,
+            Value::String(_) if empty => Value::Null,
+            Value::String(_) => v,
+            _ => return Err(Error::step("图片变量需要 data URL 或 Base64 文本")),
+        },
+        "7" | "keyboard" | "8" | "mouse" | "11" | "form" | "14" | "formfordict" => v,
         "6" | "datetime" => {
             if empty {
                 Value::Null

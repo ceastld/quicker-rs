@@ -22,6 +22,9 @@ pub struct Library {
 
 impl Library {
     pub fn compile(snapshot: &Snapshot) -> Self {
+        Self::with_profile(snapshot, None)
+    }
+    pub(super) fn with_profile(snapshot: &Snapshot, profile: Option<&std::path::Path>) -> Self {
         let docs: HashMap<_, _> = snapshot
             .items
             .iter()
@@ -30,6 +33,10 @@ impl Library {
         let mut actions = Vec::new();
         let mut indices = HashMap::new();
         let mut engine = Engine::new();
+        engine.set_state_store(match profile {
+            Some(dir) => crate::state_store::next_in(dir, &snapshot.scope),
+            None => crate::state_store::next(&snapshot.scope),
+        });
         let mut compiled = HashMap::new();
         for doc in &snapshot.items {
             let id = doc.meta.id.to_ascii_lowercase();
@@ -71,7 +78,7 @@ impl Library {
                     .then(|| doc.meta.id.to_ascii_lowercase())
             }) && let Some(status) = compiled.get(&key).cloned()
             {
-                match status.and_then(|_| engine.check(&key, false)) {
+                match status.and_then(|_| engine.check(&key, true)) {
                     Ok(()) => {
                         flow = Some(key);
                         operation = "组合动作".into();

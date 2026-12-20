@@ -1,0 +1,100 @@
+{
+  "id": "meeting-range",
+  "operationType": "xAction",
+  "presentation": {
+    "title": "计算会议起止时间"
+  },
+  "operationPayload": {
+    "variables": [
+      {
+        "key": "开始",
+        "type": 0
+      },
+      {
+        "key": "开始时间",
+        "type": 0
+      },
+      {
+        "key": "结束时间",
+        "type": 0
+      },
+      {
+        "key": "结果",
+        "type": 0,
+        "isOutput": true
+      },
+      {
+        "key": "分钟数",
+        "type": 0,
+        "isInput": true,
+        "defaultValue": "45"
+      }
+    ],
+    "steps": [
+      {
+        "stepRunnerKey": "sys:getselectedtext",
+        "inputParams": {
+          "trim": true
+        },
+        "outputParams": {
+          "output": "开始"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:getcurrenttime",
+        "inputParams": {
+          "source": "fromString",
+          "timeStr": {
+            "varKey": "开始"
+          },
+          "format": "yyyy-MM-dd HH:mm"
+        },
+        "outputParams": {
+          "strValue": "开始时间"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:getcurrenttime",
+        "inputParams": {
+          "source": "fromString",
+          "timeStr": {
+            "varKey": "开始"
+          },
+          "addMinutes": {
+            "varKey": "分钟数"
+          },
+          "format": "yyyy-MM-dd HH:mm"
+        },
+        "outputParams": {
+          "strValue": "结束时间"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:assign",
+        "inputParams": {
+          "input": "$$会议时间 {开始时间} 至 {结束时间}"
+        },
+        "outputParams": {
+          "output": "结果"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:writeclipboard",
+        "inputParams": {
+          "type": "text",
+          "text": {
+            "varKey": "结果"
+          }
+        }
+      },
+      {
+        "stepRunnerKey": "sys:stop",
+        "inputParams": {
+          "return": {
+            "varKey": "结果"
+          }
+        }
+      }
+    ]
+  }
+}

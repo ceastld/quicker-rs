@@ -282,3 +282,22 @@ fn next_password_demo() {
     forget(&path, Some(&offline)).unwrap();
     assert!(!path.exists());
 }
+
+#[test]
+fn corrupt_action_state_does_not_keep_a_session_alive() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("next.bin");
+    let mut snapshot = sample();
+    snapshot.expire();
+    cache::save(&path, &snapshot).unwrap();
+    crate::state_store::clear_next_in(dir.path(), &snapshot.scope).unwrap();
+    let file = fs::read_dir(dir.path().join("state-v1"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|s| s == "bin"))
+        .unwrap();
+    fs::write(file, b"bad-state").unwrap();
+    let feedback = forget(&path, Some(&snapshot)).unwrap();
+    assert!(!path.exists());
+    assert!(feedback.contains("状态未清除"));
+}

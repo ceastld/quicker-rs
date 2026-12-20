@@ -1317,3 +1317,128 @@ dialog .actions {
     transition: none !important;
   }
 }
+
+/* 作用域切换与本地步骤说明 */
+.board {
+  grid-template-rows: 58px 44px minmax(0, 1fr);
+}
+.scopebar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 0 20px;
+  color: var(--muted);
+}
+.scopebar select {
+  width: auto;
+  min-width: 0;
+  max-width: 55%;
+  padding: 4px 6px;
+  font-size: 13px;
+  border-color: transparent;
+  color: var(--deep);
+  font-weight: 600;
+}
+.scopebar select:hover {
+  background: var(--soft);
+}
+.scopebar button {
+  font-size: 13px;
+  padding: 0 5px;
+}
+.scopebar [data-do="newSub"] {
+  white-space: nowrap;
+}
+#items .native,
+.picker .native {
+  color: #53677a;
+  font-size: 12px;
+  margin-left: auto;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--soft);
+}
+#items .native + .plus,
+.picker .native + .plus {
+  display: none;
+}
+.native-note,
+.hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 10px;
+  color: #315968;
+  font-size: 13px;
+  line-height: 1.6;
+  background: #eef6f9;
+  border-radius: 7px;
+}
+.native-note svg {
+  margin-top: 2px;
+  flex: none;
+}
+.field-title label {
+  overflow-wrap: anywhere;
+  flex: 1;
+}
+.field-title button {
+  padding: 0 5px;
+}
+.invalid {
+  color: #a42740;
+}
+#filterSteps {
+  margin: 10px 0;
+}
+#items section + section,
+.picker section + section {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+}
+@media (min-width: 961px) {
+  .library {
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    overflow: hidden;
+  }
+  #items {
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #c7d2db transparent;
+  }
+}
+@media (max-width: 960px) {
+  .scopebar {
+    padding: 0 10px;
+  }
+  .board {
+    grid-template-rows: 50px 44px minmax(0, 1fr);
+  }
+}
+@media (max-width: 735px) {
+  .scopebar {
+    gap: 2px;
+  }
+  .scopebar select {
+    flex: 1;
+  }
+  .scopebar button,
+  .scopebar select,
+  #items button,
+  .picker button {
+    min-height: 44px;
+  }
+  .scopebar .spacer {
+    display: none;
+  }
+  .board {
+    display: block;
+  }
+  .board .toolbar {
+    min-height: 50px;
+  }
+}

@@ -45,6 +45,7 @@ pub struct Engine {
     library: HashMap<String, Program>,
     running: Mutex<HashMap<String, usize>>,
     state: Mutex<HashMap<(String, String), Value>>,
+    store: Option<std::sync::Arc<dyn crate::StateStore>>,
 }
 
 fn resolve<'a>(map: &'a HashMap<String, Program>, key: &str) -> Result<&'a Program> {
@@ -62,6 +63,10 @@ fn resolve<'a>(map: &'a HashMap<String, Program>, key: &str) -> Result<&'a Progr
 }
 
 impl Engine {
+    /// 没有读取或保存状态的动作不会访问持久层。
+    pub fn set_state_store(&mut self, store: std::sync::Arc<dyn crate::StateStore>) {
+        self.store = Some(store);
+    }
     pub fn new() -> Self {
         Self::default()
     }
@@ -137,7 +142,10 @@ impl Engine {
                             let child = &resolve(&self.actions, key)?.root;
                             self.check_scope(child, child, files, visited)
                         }
-                        "fileoperation" | "checkpathexists" if !files => {
+                        "fileoperation" | "checkpathexists" | "readfile" | "writetextfile"
+                        | "writeimagefile" | "zip" | "filesystemwatch" | "download"
+                            if !files =>
+                        {
                             Err(Error::new("PERMISSION", "未开放文件读取"))
                         }
                         _ => Ok(()),
@@ -190,11 +198,19 @@ impl Engine {
             warnings: vec![],
             trace: vec![],
             changes: HashMap::new(),
+            base: None,
         };
         let (frame, value) = run.invoke(program, &options.inputs, options.param.clone(), 1)?;
         run.check()?;
         let outputs = frame.outputs();
-        self.state.lock().unwrap().extend(run.changes);
+        if !run.changes.is_empty() {
+            if let Some(store) = &self.store {
+                run.load_state()?;
+                store.commit(run.base.as_ref().expect("已加载状态"), &run.changes)?;
+            } else {
+                self.state.lock().unwrap().extend(run.changes);
+            }
+        }
         Ok(Report {
             return_value: value,
             variables: frame.vars,
@@ -364,6 +380,7 @@ pub(crate) struct Run<'a> {
     warnings: Vec<Error>,
     trace: Vec<Trace>,
     changes: HashMap<(String, String), Value>,
+    base: Option<crate::StateSnapshot>,
 }
 
 impl<'a> Run<'a> {
@@ -418,11 +435,20 @@ impl<'a> Run<'a> {
         }
         Ok(())
     }
-    fn saved(&self, key: &(String, String)) -> Option<Value> {
-        self.changes
-            .get(key)
-            .cloned()
-            .or_else(|| self.engine.state.lock().unwrap().get(key).cloned())
+    fn load_state(&mut self) -> Result<()> {
+        if let Some(store) = &self.engine.store
+            && self.base.is_none()
+        {
+            self.base = Some(store.load()?);
+        }
+        Ok(())
+    }
+    fn saved(&mut self, key: &(String, String)) -> Result<Option<Value>> {
+        self.load_state()?;
+        Ok(self.changes.get(key).cloned().or_else(|| match &self.base {
+            Some(s) => s.values.get(key).cloned(),
+            None => self.engine.state.lock().unwrap().get(key).cloned(),
+        }))
     }
 
     fn invoke(
@@ -436,9 +462,12 @@ impl<'a> Run<'a> {
         self.check()?;
         let mut frame = Frame::new(&action.root, &action.root, action, inputs, param)?;
         for (key, def) in &action.root.vars {
+            if def.save {
+                self.load_state()?;
+            }
             if def.save
                 && !inputs.contains_key(key)
-                && let Some(value) = self.saved(&(action.id.clone(), format!("var:{key}")))
+                && let Some(value) = self.saved(&(action.id.clone(), format!("var:{key}")))?
             {
                 frame.write(key, value)?;
             }
@@ -568,7 +597,7 @@ impl<'a> Run<'a> {
                     if !skip
                         || !matches!(
                             error.code,
-                            "STEP_FAILED" | "ACTION_FAILED" | "ALREADY_RUNNING"
+                            "STEP_FAILED" | "ACTION_FAILED" | "ALREADY_RUNNING" | "IO"
                         )
                     {
                         return Err(error);
@@ -595,6 +624,46 @@ impl<'a> Run<'a> {
         let mut result = Values::new();
         match step.op.as_str() {
             "comment" => {}
+            "form" | "managelist" | "showtext" => {
+                let mut input = p.0.clone();
+                input.insert("_actionid".into(), frame.action.id.clone().into());
+                let by_vars = step.op == "form" && p.s("operation", "variables") == "variables";
+                if by_vars {
+                    input.insert("dictvar".into(), Value::Object(frame.vars.clone()));
+                }
+                result = self.host.desktop(&step.op, &input)?;
+                let field = if step.op == "managelist" {
+                    "list"
+                } else {
+                    "dictVar"
+                };
+                if let Some(value) = result.get(field) {
+                    self.charge(size(value))?;
+                    if by_vars {
+                        for (name, v) in value
+                            .as_object()
+                            .ok_or_else(|| Error::step("表单结果需要词典"))?
+                        {
+                            frame.write(name, v.clone())?;
+                        }
+                    } else if let Some(Expr::Var(name)) = step.args.get(&field.to_ascii_lowercase())
+                    {
+                        if field == "dictVar" {
+                            let mut merged =
+                                p.val("dictvar").as_object().cloned().unwrap_or_default();
+                            merged.extend(
+                                value
+                                    .as_object()
+                                    .ok_or_else(|| Error::step("表单结果需要词典"))?
+                                    .clone(),
+                            );
+                            frame.write(name, Value::Object(merged))?;
+                        } else {
+                            frame.write(name, value.clone())?;
+                        }
+                    }
+                }
+            }
             "delay" => self.wait(p.i("delayms", 0)?)?,
             "stop" => {
                 let value = p.val("return");
@@ -733,6 +802,7 @@ impl<'a> Run<'a> {
                 }
             }
             "statestorage" => {
+                self.load_state()?;
                 let op = p.s("type", "");
                 let id = if op.contains("Global") {
                     String::new()
@@ -747,7 +817,7 @@ impl<'a> Run<'a> {
                             .insert(key, if v == "*NULL*" { Value::Null } else { v });
                     }
                     "readActionState" | "readGlobalState" => {
-                        let value = self.saved(&key).filter(|v| !v.is_null());
+                        let value = self.saved(&key)?.filter(|v| !v.is_null());
                         result.insert("isSuccess".into(), value.is_some().into());
                         let v = value.unwrap_or_else(|| p.val("defaultvalue"));
                         result.insert("isEmpty".into(), text(&v).is_empty().into());

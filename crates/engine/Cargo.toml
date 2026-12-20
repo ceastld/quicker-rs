@@ -21,11 +21,32 @@ hmac = "0.12"
 md-5 = "0.10"
 sha1 = "0.10"
 regex = "1"
+percent-encoding = "2"
+form_urlencoded = "1"
+html-escape = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rand = "0.9"
+tokio = {version="1",features=["rt","time"]}
+crc32fast = "1"
+tempfile = "3"
+zip = { version = "4.6", default-features = false, features = ["deflate"] }
+encoding_rs = "0.8"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp", "gif", "ico", "webp"] }
+qrcode = { version = "0.14", default-features = false }
+rqrr = "0.10"
+kamadak-exif = "0.6"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls", "json", "query", "form"] }
+scraper = { version = "0.25", default-features = false }
+rusqlite = { version = "0.37", features = ["bundled","hooks","serialize","limits"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = {version="0.61", features=["Win32_Storage_FileSystem","Win32_Foundation"]}
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = {version="1",features=["fs"]}
 
 [dev-dependencies]
 tempfile = "3"

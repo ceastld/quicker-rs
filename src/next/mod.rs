@@ -1,5 +1,5 @@
 //! Quicker Next 工作台协议。仅拉取数据，运行时不依赖工作台。
-mod cache;
+pub(crate) mod cache;
 mod http;
 mod mapping;
 #[cfg(test)]
@@ -168,7 +168,10 @@ pub struct State {
 }
 impl State {
     pub fn new(snapshot: Snapshot) -> Self {
-        let library = Arc::new(Library::compile(&snapshot));
+        Self::with_profile(snapshot, None)
+    }
+    pub fn with_profile(snapshot: Snapshot, profile: Option<&std::path::Path>) -> Self {
+        let library = Arc::new(Library::with_profile(&snapshot, profile));
         Self {
             snapshot: Arc::new(snapshot),
             library,
@@ -176,9 +179,23 @@ impl State {
     }
 }
 
-pub fn forget(path: &std::path::Path, old: Option<&Snapshot>) -> Result<bool, String> {
-    clear(path)?;
-    Ok(old.is_none_or(http::disconnect))
+pub fn forget(path: &std::path::Path, old: Option<&Snapshot>) -> Result<String, String> {
+    // 即使状态文件损坏，也必须尝试清除会话文件和服务端登录。
+    let cache_result = clear(path);
+    let state_result = match (old, path.parent()) {
+        (Some(data), Some(profile)) => crate::state_store::clear_next_in(profile, &data.scope),
+        _ => Ok(()),
+    };
+    let revoked = old.is_none_or(http::disconnect);
+    cache_result?;
+    let mut message = String::from("已退出并清除本机账号缓存");
+    if let Err(e) = state_result {
+        message.push_str(&format!(" · 动作状态未清除（{e}）"))
+    }
+    if !revoked {
+        message.push_str(" · 未能确认服务端会话已撤销")
+    }
+    Ok(message)
 }
 
 pub fn end_temporary_session(old: &Snapshot) {

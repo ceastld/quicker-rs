@@ -5,8 +5,8 @@ let action = structuredClone(sample),
   varsTab = false;
 const past = [],
   future = [],
-  body = () => action.operationPayload;
-const actionName = () => action.presentation?.title || body().name || "未命名动作";
+  body = () => programs()[scopeIndex] ?? rootBody();
+const actionName = () => action.presentation?.title || rootBody().name || "未命名动作";
 const num = (n) => String(n).padStart(2, "0");
 const modal = $("#modal");
 let toastTimer,
@@ -43,11 +43,14 @@ function updateTools() {
     if ($('[data-do="' + name + '"]'))
       $('[data-do="' + name + '"]').disabled = !(name === "undo" ? past : future).length;
 }
-const snapshot = () => ({ action: structuredClone(action), selected });
-function change(fn, keep = false) {
-  const old = snapshot();
+const snapshot = () => ({ action: structuredClone(action), selected, scopeIndex });
+let lastField;
+function change(fn, keep = false, field) {
+  const merge = field && lastField === field;
+  lastField = field;
+  const old = merge ? null : snapshot();
   fn();
-  past.push(old);
+  if (old) past.push(old);
   if (past.length > 60) past.shift();
   future.length = 0;
   report = null;
@@ -68,14 +71,14 @@ function change(fn, keep = false) {
 function restore(from, to) {
   if (!from.length) return;
   to.push(snapshot());
-  ({ action, selected } = from.pop());
+  ({ action, selected, scopeIndex } = from.pop());
   report = null;
   varsTab = false;
   render();
 }
 function show(title, content, commit, label = "确定") {
   modal.innerHTML = `<form><div class="heading"><h2>${title}</h2>${btn("close", "close", "关闭")}</div>${content}
- <div class="message" role="alert"></div>${commit ? `<div class="actions"><button type="button" data-do="close">取消</button><button class="primary">${label}</button></div>` : ""}</form>`;
+ <div class="message" role="alert" tabindex="-1"></div>${commit ? `<div class="actions"><button type="button" data-do="close">取消</button><button class="primary">${label}</button></div>` : ""}</form>`;
   modal.querySelector("form").onsubmit = (e) => {
     e.preventDefault();
     if (!commit) return;
@@ -84,6 +87,7 @@ function show(title, content, commit, label = "确定") {
       modal.close();
     } catch (err) {
       modal.querySelector(".message").textContent = err.message;
+      modal.querySelector(".message").focus();
     }
   };
   modal.showModal();
@@ -108,10 +112,7 @@ function decode(json) {
   const obj = expand(root.operationPayload ?? root);
   const payload = obj.steps ? obj : expand(obj.Data ?? obj.data);
   if (!Array.isArray(payload?.steps)) throw Error("需要包含 steps 数组的 Quicker 组合动作");
-  payload.steps.forEach((s) => validateStep(s));
-  payload.variables ??= [];
-  if (!Array.isArray(payload.variables) || payload.variables.some((v) => typeof v?.key !== "string"))
-    throw Error("请检查变量声明");
+  assertScope(payload);
   return root.operationPayload
     ? { ...root, operationPayload: payload }
     : { operationType: "xAction", operationPayload: payload };
@@ -120,9 +121,12 @@ function loadAction(value) {
   const valid = decode(value);
   change(() => {
     action = valid;
+    scopeIndex = -1;
     selected = body().steps.length ? 0 : -1;
     varsTab = false;
     query = "";
+    clearTimeout(toastTimer);
+    $("#toast").classList.remove("visible");
     mode = "design";
   });
 }
@@ -142,30 +146,18 @@ function source(s) {
     "应用修改",
   );
 }
-function variable(i) {
-  const old = body().variables[i];
-  show(
-    old ? "编辑变量" : "新建变量",
-    `<label>名称<input id="varname" maxlength="64" required value="${esc(old?.key)}" ${old ? "readonly" : ""}></label>
- <label>类型<select id="vartype">${options(kinds, old?.type ?? 0)}</select></label>
- <label class="toggle">用作输出<input type="checkbox" id="isout" ${old?.isOutput ? "checked" : ""}></label>`,
-    () => {
-      const key = $("#varname").value.trim();
-      if (!key || body().variables.some((v) => v !== old && v.key === key))
-        throw Error("变量名不能为空或重复");
-      const v = { ...old, key, type: Number($("#vartype").value), isOutput: $("#isout").checked };
-      change(() => {
-        if (old) body().variables[i] = v;
-        else body().variables.push(v);
-      });
-    },
-  );
-}
 function pick(where) {
   targetSlot = where;
-  show("添加步骤", '<div class="picker">' + library() + "</div>");
+  show(
+    "添加步骤",
+    '<input id="filterSteps" type="search" placeholder="搜索步骤" aria-label="筛选步骤" autofocus><div class="picker">' +
+      library() +
+      "</div>",
+  );
 }
-function gotoPath(path) {
+function gotoPath(frame) {
+  const path = frame?.path;
+  scopeIndex = runnerScope(frame);
   const n = rows().findIndex((r) => r.path === path);
   if (n >= 0) selected = n;
   mode = "design";
@@ -174,6 +166,13 @@ function gotoPath(path) {
   $(".chosen")?.scrollIntoView({ block: "center" });
 }
 const commands = {
+  newSub() {
+    editProgram();
+  },
+  renameSub() {
+    editProgram(body());
+  },
+  deleteSub: removeProgram,
   new() {
     show(
       "新建动作",
@@ -246,7 +245,7 @@ const commands = {
         if (!name) throw Error("请输入名称");
         change(() => {
           action.presentation = { ...action.presentation, title: name };
-          if (body().name) body().name = name;
+          if (rootBody().name) rootBody().name = name;
         });
       },
     );
@@ -305,10 +304,10 @@ const commands = {
     if (current > 0) selectFrame(current - 1);
   },
   editstep() {
-    gotoPath(report.frames[current]?.path);
+    gotoPath(report.frames[current]);
   },
   fix() {
-    gotoPath(report.error?.path);
+    gotoPath(report.error);
   },
   async copy() {
     const text = readable(report.returnValue ?? report.outputs);
@@ -346,6 +345,7 @@ document.addEventListener("click", (e) => {
     toast("请先停止运行");
     return;
   }
+  if (b.dataset.bind) return bindVariable(r.s, b.dataset.bind, b.dataset.out === "1");
   if (cmd) {
     if (cmd === "close") e.preventDefault();
     if (cmd.startsWith("var-")) variable(Number(cmd.slice(4)));
@@ -363,10 +363,13 @@ document.addEventListener("click", (e) => {
     const [n, k] = branch.split(":");
     pick({ parent: rows()[n].s, branch: k });
   } else if (kind) {
-    const v = r.s.inputParams?.[kind] ?? spec(r.s)[3][kind][1];
-    if (!v?.varKey && !body().variables.length) return variable();
+    const def = spec(r.s)[3][kind];
+    const v = param(r.s.inputParams, kind) ?? def[1];
+    const prev = suggestedVariable(def) || body().variables.at(-1);
+    if (!v?.varKey && !prev) return bindVariable(r.s, kind, false);
     change(() => {
-      (r.s.inputParams ??= {})[kind] = v?.varKey ? "" : V(body().variables[0].key);
+      const params = (r.s.inputParams ??= {});
+      params[parameterKey(params, kind)] = v?.varKey ? (def[1]?.varKey ? "" : def[1]) : V(prev.key);
     });
   } else if (input) {
     inputTab = input;
@@ -385,11 +388,17 @@ $("#file").onchange = async (e) => {
     toast(err.message);
   }
 };
+document.addEventListener("focusout", () => {
+  lastField = null;
+});
 document.addEventListener("change", (e) => {
-  if (e.target.matches("[data-field],#enabled")) editField(e.target);
+  if (e.target.id === "scope") return switchScope(Number(e.target.value));
+  if (e.target.matches("[data-field]:not(textarea),#enabled")) editField(e.target);
 });
 document.addEventListener("input", (e) => {
   const el = e.target;
+  if (el.matches("textarea[data-field]")) editField(el);
+  if (el.id === "filterSteps") $(".picker").innerHTML = library(el.value);
   if (el.id === "query") {
     query = el.value;
     $("#items").innerHTML = library(query);

@@ -5,7 +5,7 @@ use crate::{
     value::*,
 };
 use fancy_regex::{Regex, RegexBuilder};
-use std::{collections::HashSet, path::Path};
+use std::collections::HashSet;
 
 fn regex(p: &Params, pattern: &str) -> Result<Regex> {
     if pattern.len() > 16384 {
@@ -127,8 +127,132 @@ fn separator(p: &Params) -> Result<String> {
     })
 }
 fn string_process(p: &Params) -> Result<String> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use sha2::Digest;
     let s = p.s("data", "");
-    Ok(match p.s("method", "").as_str() {
+    let method = p.s("method", "");
+    Ok(match method.as_str() {
+        "substring" | "insert" | "remove" => {
+            let units: Vec<_> = s.encode_utf16().collect();
+            let n = units.len() as i64;
+            let i = p.i("start", 0)?;
+            let start = if i < 0 { n + i } else { i };
+            if !(0..=n).contains(&start) {
+                return Err(Error::step("起始位置越界"));
+            }
+            let len = p.i("length", 0)?;
+            let end = if len > 0 {
+                start.saturating_add(len)
+            } else {
+                n + len
+            }
+            .clamp(start, n) as usize;
+            let start = start as usize;
+            let decode = |part: &[u16]| {
+                String::from_utf16(part).map_err(|_| Error::step("索引切断了 Unicode 字符"))
+            };
+            match method.as_str() {
+                "substring" => decode(&units[start..end])?,
+                "insert" => {
+                    decode(&units[..start])? + &p.s("value", "") + &decode(&units[start..])?
+                }
+                _ => decode(&units[..start])? + &decode(&units[end..])?,
+            }
+        }
+        "append" => s + &p.s("value", ""),
+        "padLeft" | "padRight" => {
+            let width = p.i("totalwidth", 10)?;
+            if !(0..=1_000_000).contains(&width) {
+                return Err(Error::step("填充长度越界"));
+            }
+            let pattern = p.s("paddingchar", " ");
+            let pad: String = pattern
+                .chars()
+                .cycle()
+                .take((width as usize).saturating_sub(s.encode_utf16().count()))
+                .collect();
+            if method == "padLeft" {
+                pad + &s
+            } else {
+                s + &pad
+            }
+        }
+        "removeZeroWidthChars" => s.replace(['\u{200b}', '\u{200c}', '\u{200d}', '\u{feff}'], ""),
+        "reverseLines" | "sortLinesAsc" | "sortLinesDesc" | "mergeEmptyLine" => {
+            let normalized = s.replace("\r\n", "\n").replace('\r', "\n");
+            let mut lines: Vec<_> = normalized.split('\n').collect();
+            match method.as_str() {
+                "reverseLines" => lines.reverse(),
+                "mergeEmptyLine" => {
+                    lines.dedup_by(|a, b| a.trim().is_empty() && b.trim().is_empty())
+                }
+                _ => {
+                    lines.sort();
+                    if method == "sortLinesDesc" {
+                        lines.reverse()
+                    }
+                }
+            }
+            lines.join("\r\n")
+        }
+        "urlEncode" => {
+            const COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+                .remove(b'-')
+                .remove(b'_')
+                .remove(b'.')
+                .remove(b'!')
+                .remove(b'~')
+                .remove(b'*')
+                .remove(b'\'')
+                .remove(b'(')
+                .remove(b')');
+            percent_encoding::utf8_percent_encode(&s, COMPONENT).to_string()
+        }
+        "urlDecode" | "urlDataDecode" => {
+            let raw = if method == "urlDecode" {
+                s.replace('+', " ")
+            } else {
+                s
+            };
+            percent_encoding::percent_decode_str(&raw)
+                .decode_utf8()
+                .map_err(|_| Error::step("无效的 UTF-8 网址编码"))?
+                .into_owned()
+        }
+        "base64Encode" => STANDARD.encode(s.as_bytes()),
+        "base64Decode" => String::from_utf8(
+            STANDARD
+                .decode(s.split_whitespace().collect::<String>())
+                .map_err(|_| Error::step("无效的 Base64"))?,
+        )
+        .map_err(|_| Error::step("Base64 结果不是 UTF-8"))?,
+        "md5" => format!("{:x}", md5::Md5::digest(&s)),
+        "sha256Hash" => format!("{:x}", sha2::Sha256::digest(&s)),
+        "sha1Hash" => format!("{:x}", sha1::Sha1::digest(&s)),
+        "htmlEncode" => html_escape::encode_safe(&s).into_owned(),
+        "htmlDecode" => html_escape::decode_html_entities(&s).into_owned(),
+        "escapeJson" => {
+            let quoted = serde_json::to_string(&s).unwrap();
+            quoted[1..quoted.len() - 1].to_owned()
+        }
+        "DecodeUnicode" => {
+            serde_json::from_str::<String>(&format!("\"{}\"", s.replace('"', "\\\"")))
+                .map_err(|_| Error::step("无效的 Unicode 转义"))?
+        }
+        "formatJson" => serde_json::to_string_pretty(
+            &serde_json::from_str::<Value>(&s).map_err(|_| Error::step("无法解析 JSON"))?,
+        )
+        .map_err(|e| Error::step(e.to_string()))?,
+        "toTitleCase" => s
+            .split_inclusive(char::is_whitespace)
+            .map(|word| {
+                let mut chars = word.chars();
+                chars
+                    .next()
+                    .map(|c| c.to_uppercase().to_string() + &chars.as_str().to_lowercase())
+                    .unwrap_or_default()
+            })
+            .collect(),
         "trim" => s.trim().into(),
         "trimStart" => s.trim_start().into(),
         "trimEnd" => s.trim_end().into(),
@@ -157,6 +281,63 @@ fn list_op(p: &Params, out: &mut Values) -> Result<()> {
             mutate = false;
         }
         "append" => items.push(p.val("item")),
+        "insertAt" => {
+            let pos = p.i("pos", 0)? as usize;
+            if pos > items.len() {
+                return Err(Error::step("列表位置越界"));
+            }
+            items.insert(pos, p.val("item"));
+        }
+        "removeAllByValue" => {
+            let v = p.val("item");
+            items.retain(|x| x != &v)
+        }
+        "sub" => {
+            let pos = p.i("pos", 0)? as usize;
+            let count = p.i("length", 1)?;
+            if pos > items.len() || count < 0 {
+                return Err(Error::step("列表范围错误"));
+            }
+            items = items.into_iter().skip(pos).take(count as usize).collect();
+            mutate = false;
+        }
+        "concat" => {
+            items.extend(list(p.val("list2"))?);
+            mutate = false
+        }
+        "removeByMatch" | "removeByNotMatch" | "filterByRegex" | "filterByContains"
+        | "filterByStarts" | "filterByEnds" => {
+            let pattern = p.s("pattern", "");
+            let re = matches!(
+                key.as_str(),
+                "removeByMatch" | "removeByNotMatch" | "filterByRegex"
+            )
+            .then(|| regex(p, &pattern))
+            .transpose()?;
+            let mut filtered = vec![];
+            let mut kept = vec![];
+            for item in items {
+                let value = text(&item);
+                let matched = if let Some(re) = &re {
+                    re.is_match(&value)
+                        .map_err(|e| Error::step(e.to_string()))?
+                } else {
+                    match key.as_str() {
+                        "filterByStarts" => value.starts_with(&pattern),
+                        "filterByEnds" => value.ends_with(&pattern),
+                        _ => value.contains(&pattern),
+                    }
+                };
+                if matched != (key == "removeByMatch") {
+                    kept.push(item)
+                } else {
+                    filtered.push(item)
+                }
+            }
+            items = kept;
+            out.insert("filterOutItems".into(), filtered.into());
+            mutate = key.starts_with("remove");
+        }
         "reverse" => items.reverse(),
         "clear" => items.clear(),
         "remove" => {
@@ -208,11 +389,24 @@ fn list_op(p: &Params, out: &mut Values) -> Result<()> {
 }
 
 fn dict_op(p: &Params, out: &mut Values) -> Result<()> {
+    let op = p.s("type", "setOriginValue");
+    if op == "queryStringToDict" {
+        let raw = p.s("querystring", "");
+        let v: Values = form_urlencoded::parse(raw.trim_start_matches('?').as_bytes())
+            .map(|(k, v)| (k.into_owned(), Value::String(v.into_owned())))
+            .collect();
+        out.insert("value".into(), Value::Object(v));
+        return Ok(());
+    }
     let Value::Object(mut map) = p.val("dict") else {
         return Err(Error::step("需要词典"));
     };
-    let key = p.s("key", "");
-    let op = p.s("type", "");
+    let mut key = p.s("key", "");
+    if p.b("ignorecase", false)?
+        && let Some(found) = map.keys().find(|k| k.to_lowercase() == key.to_lowercase())
+    {
+        key = found.clone()
+    }
     match op.as_str() {
         "set" | "setOriginValue" => {
             map.insert(
@@ -241,6 +435,35 @@ fn dict_op(p: &Params, out: &mut Values) -> Result<()> {
                 "value".into(),
                 Value::Array(map.keys().map(|k| Value::from(k.as_str())).collect()),
             );
+        }
+        "valueList" => {
+            out.insert(
+                "value".into(),
+                Value::Array(map.values().map(|v| Value::String(text(v))).collect()),
+            );
+        }
+        "reverse" => {
+            out.insert(
+                "value".into(),
+                Value::Object(
+                    map.iter()
+                        .map(|(k, v)| (text(v), Value::String(k.clone())))
+                        .collect(),
+                ),
+            );
+        }
+        "dictToQueryString" | "dictToQueryStringNoEncode" => {
+            let query = if op == "dictToQueryString" {
+                form_urlencoded::Serializer::new(String::new())
+                    .extend_pairs(map.iter().map(|(k, v)| (k, text(v))))
+                    .finish()
+            } else {
+                map.iter()
+                    .map(|(k, v)| format!("{k}={}", text(v)))
+                    .collect::<Vec<_>>()
+                    .join("&")
+            };
+            out.insert("value".into(), query.into());
         }
         _ => return Err(Error::step("不支持的词典操作")),
     }
@@ -299,38 +522,12 @@ fn select(root: &Value, path: &str) -> Result<Value> {
     }
 }
 
-fn csv(rows: &[Value]) -> String {
-    fn quote(s: &str) -> String {
-        if s.contains([',', '\r', '\n', '"']) {
-            format!("\"{}\"", s.replace('"', "\"\""))
-        } else {
-            s.into()
-        }
-    }
-    let mut keys = vec![];
-    for row in rows {
-        if let Some(map) = row.as_object() {
-            for k in map.keys() {
-                if !keys.contains(&k) {
-                    keys.push(k);
-                }
-            }
-        }
-    }
-    let mut lines = vec![keys.iter().map(|k| quote(k)).collect::<Vec<_>>().join(",")];
-    for row in rows {
-        lines.push(
-            keys.iter()
-                .map(|k| quote(&text(&row[*k])))
-                .collect::<Vec<_>>()
-                .join(","),
-        );
-    }
-    lines.join("\r\n")
-}
 pub fn execute(run: &mut Run, step: &Step, p: &Params, param: &str) -> Result<Values> {
     let mut out = Values::new();
     let output = match step.op.as_str() {
+        "fileoperation" | "checkpathexists" if run.host.native_files() => {
+            return delegated(run, step, p);
+        }
         "textcounter" | "charinfo" | "numberprocess" | "color" | "enc" | "newguid"
         | "randomnum" => return crate::data::execute(&step.op, p),
         "getcurrenttime" | "computetime" => return crate::dates::execute(&step.op, p),
@@ -514,6 +711,13 @@ pub fn execute(run: &mut Run, step: &Step, p: &Params, param: &str) -> Result<Va
                 value.into()
             })
         }
+        "writeclipboard"
+            if matches!(p.s("type", "auto").as_str(), "image" | "files")
+                || (p.s("type", "auto") == "auto"
+                    && p.s("input", "").starts_with("data:image/")) =>
+        {
+            return delegated(run, step, p);
+        }
         "writeclipboard" => {
             let text = match p
                 .s(
@@ -578,9 +782,12 @@ pub fn execute(run: &mut Run, step: &Step, p: &Params, param: &str) -> Result<Va
             out.insert("files".into(), files.into());
             None
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        "pathextraction" => return crate::files::path_extraction(&p.0),
+        #[cfg(target_arch = "wasm32")]
         "pathextraction" => {
             let raw = p.s("path", "");
-            let path = Path::new(&raw);
+            let path = std::path::Path::new(&raw);
             out.insert(
                 "name".into(),
                 path.file_name()
@@ -603,34 +810,22 @@ pub fn execute(run: &mut Run, step: &Step, p: &Params, param: &str) -> Result<Va
             out = run.host.file_info(&p.s("path", ""))?;
             None
         }
-        "tableoperation" => {
-            let mut rows = list(p.val("table"))?;
-            match p.s("type", "").as_str() {
-                "addRow" => {
-                    let row = p.val("rowdata");
-                    if !row.is_object() {
-                        return Err(Error::step("行数据必须是词典"));
-                    }
-                    rows.push(row);
-                    out.insert("@table".into(), Value::Array(rows.clone()));
-                }
-                "export_text" => {
-                    out.insert("csvExportData".into(), csv(&rows).into());
-                }
-                _ => return Err(Error::step("不支持的表格操作")),
-            }
-            out.insert("rowCount".into(), rows.len().into());
-            None
-        }
-        _ => {
-            return Err(Error::new(
-                "UNSUPPORTED_STEP",
-                format!("不支持的操作 {}", step.op),
-            ));
-        }
+        "tableoperation" => return crate::tables::execute(p),
+        "fileoperation" => return Err(Error::new("PERMISSION", "此文件操作需要授权工作目录")),
+        // Program::compile 已检查执行器名。宿主对平台相关能力逐项授权。
+        _ => return delegated(run, step, p),
     };
     if let Some(value) = output {
         out.insert("output".into(), value);
     }
     Ok(out)
+}
+
+fn delegated(run: &mut Run, step: &Step, p: &Params) -> Result<Values> {
+    let mut input = p.0.clone();
+    input.insert(
+        "_outputs".into(),
+        Value::Array(step.outputs.iter().map(|(k, _)| k.clone().into()).collect()),
+    );
+    run.host.desktop(&step.op, &input)
 }

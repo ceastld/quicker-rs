@@ -110,7 +110,6 @@ fn run(use_next: bool) {
     let exe = env!("CARGO_BIN_EXE_quicker-daemon");
     let mut child = Owned(
         Command::new(exe)
-            .arg("--background")
             .arg("--profile")
             .arg(&profile)
             .spawn()
@@ -123,6 +122,7 @@ fn run(use_next: bool) {
             !hwnd.is_null() && !GetDlgItem(hwnd, 416).is_null() && !control(hwnd, 416).is_empty()
         });
         let mut pid = 0;
+        assert_eq!(IsWindowVisible(hwnd), 0, "默认启动不应弹出管理窗口");
         GetWindowThreadProcessId(hwnd, &mut pid);
         assert_eq!(pid, child.0.id());
         let post = |id| assert_ne!(PostMessageW(hwnd, WM_COMMAND, id, 0), 0);

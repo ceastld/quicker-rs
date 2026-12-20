@@ -1,0 +1,164 @@
+{
+  "id": "unique-clipboard",
+  "operationType": "xAction",
+  "presentation": {
+    "title": "整理剪贴板清单"
+  },
+  "operationPayload": {
+    "variables": [
+      {
+        "key": "剪贴板",
+        "type": 0
+      },
+      {
+        "key": "各行",
+        "type": 4
+      },
+      {
+        "key": "本行",
+        "type": 0
+      },
+      {
+        "key": "有效行",
+        "type": 4
+      },
+      {
+        "key": "清单",
+        "type": 4
+      },
+      {
+        "key": "数量",
+        "type": 12,
+        "isOutput": true
+      },
+      {
+        "key": "结果",
+        "type": 0,
+        "isOutput": true
+      }
+    ],
+    "steps": [
+      {
+        "stepRunnerKey": "sys:getclipboardtext",
+        "inputParams": {},
+        "outputParams": {
+          "output": "剪贴板"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:splitstring",
+        "inputParams": {
+          "data": {
+            "varKey": "剪贴板"
+          },
+          "separator": "\n",
+          "removeEmpty": true
+        },
+        "outputParams": {
+          "output": "各行"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:each",
+        "inputParams": {
+          "input": {
+            "varKey": "各行"
+          }
+        },
+        "outputParams": {
+          "item": "本行"
+        },
+        "ifSteps": [
+          {
+            "stepRunnerKey": "sys:stringprocess",
+            "inputParams": {
+              "method": "trim",
+              "data": {
+                "varKey": "本行"
+              }
+            },
+            "outputParams": {
+              "output": "本行"
+            }
+          },
+          {
+            "stepRunnerKey": "sys:if",
+            "inputParams": {
+              "condition": "$={本行} != \"\""
+            },
+            "ifSteps": [
+              {
+                "stepRunnerKey": "sys:listoperations",
+                "inputParams": {
+                  "type": "append",
+                  "list": {
+                    "varKey": "有效行"
+                  },
+                  "item": {
+                    "varKey": "本行"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "stepRunnerKey": "sys:listoperations",
+        "inputParams": {
+          "type": "distinct",
+          "list": {
+            "varKey": "有效行"
+          }
+        },
+        "outputParams": {
+          "value": "清单",
+          "length": "数量"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:if",
+        "inputParams": {
+          "condition": "$={数量} > 0"
+        },
+        "ifSteps": [
+          {
+            "stepRunnerKey": "sys:joinlist",
+            "inputParams": {
+              "list": {
+                "varKey": "清单"
+              },
+              "separator": "\r\n"
+            },
+            "outputParams": {
+              "output": "结果"
+            }
+          },
+          {
+            "stepRunnerKey": "sys:writeclipboard",
+            "inputParams": {
+              "type": "text",
+              "text": {
+                "varKey": "结果"
+              }
+            }
+          },
+          {
+            "stepRunnerKey": "sys:notify",
+            "inputParams": {
+              "msg": "$$已整理 {数量} 项"
+            }
+          }
+        ]
+      },
+      {
+        "stepRunnerKey": "sys:stop",
+        "inputParams": {
+          "return": {
+            "varKey": "结果"
+          }
+        }
+      }
+    ]
+  }
+}

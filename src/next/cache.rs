@@ -6,13 +6,14 @@ use std::{
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
+use zeroize::{Zeroize, Zeroizing};
 
 const LIMIT: usize = 192 * 1024 * 1024;
 
 // 仅当前 Windows 用户可解密，不设置 CRYPTPROTECT_LOCAL_MACHINE。
-fn dpapi(input: &mut [u8], encrypt: bool) -> Result<Vec<u8>, String> {
+pub(crate) fn dpapi(input: &mut [u8], encrypt: bool) -> Result<Vec<u8>, String> {
     if input.is_empty() || input.len() > LIMIT {
-        return Err("Next 缓存大小异常".into());
+        return Err("加密数据大小异常".into());
     }
     let src = CRYPT_INTEGER_BLOB {
         cbData: input.len() as u32,
@@ -42,9 +43,14 @@ fn dpapi(input: &mut [u8], encrypt: bool) -> Result<Vec<u8>, String> {
             )
         };
         if ok == 0 {
-            return Err("无法处理 Next 加密缓存，请在原 Windows 账号中重试".into());
+            return Err("无法处理加密数据，请在原 Windows 账号中重试".into());
         }
-        let bytes = std::slice::from_raw_parts(dst.pbData, dst.cbData as usize).to_vec();
+        if dst.pbData.is_null() {
+            return Err("Windows 返回空数据".into());
+        }
+        let data = std::slice::from_raw_parts_mut(dst.pbData, dst.cbData as usize);
+        let bytes = data.to_vec();
+        data.zeroize();
         LocalFree(dst.pbData.cast());
         Ok(bytes)
     }
@@ -57,13 +63,14 @@ pub fn load(path: &Path) -> Result<Option<Snapshot>, String> {
         _ => return Err("无法读取 Next 缓存".into()),
     }
     let mut bytes = fs::read(path).map_err(|e| e.to_string())?;
-    serde_json::from_slice(&dpapi(&mut bytes, false)?)
+    let clear = Zeroizing::new(dpapi(&mut bytes, false)?);
+    serde_json::from_slice(&clear)
         .map(Some)
         .map_err(|_| "Next 缓存异常，请重新拉取".into())
 }
 
 pub(super) fn save(path: &Path, data: &Snapshot) -> Result<(), String> {
-    let mut json = serde_json::to_vec(data).map_err(|e| e.to_string())?;
+    let mut json = Zeroizing::new(serde_json::to_vec(data).map_err(|e| e.to_string())?);
     let encrypted = dpapi(&mut json, true)?;
     if encrypted.len() > LIMIT {
         return Err("Next 缓存过大".into());

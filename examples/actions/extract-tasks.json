@@ -1,0 +1,97 @@
+{
+  "id": "extract-tasks",
+  "operationType": "xAction",
+  "presentation": {
+    "title": "提取 Markdown 未完成任务"
+  },
+  "operationPayload": {
+    "variables": [
+      {
+        "key": "原文",
+        "type": 0
+      },
+      {
+        "key": "未完成",
+        "type": 4
+      },
+      {
+        "key": "结果",
+        "type": 0,
+        "isOutput": true
+      },
+      {
+        "key": "来源",
+        "type": 0,
+        "isInput": true,
+        "defaultValue": "notes.md"
+      },
+      {
+        "key": "目标",
+        "type": 0,
+        "isInput": true,
+        "defaultValue": "pending.txt"
+      }
+    ],
+    "steps": [
+      {
+        "stepRunnerKey": "sys:readfile",
+        "inputParams": {
+          "type": "text",
+          "encoding": "utf-8",
+          "path": {
+            "varKey": "来源"
+          }
+        },
+        "outputParams": {
+          "txt": "原文"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:regexextract",
+        "inputParams": {
+          "data": {
+            "varKey": "原文"
+          },
+          "pattern": "^[ \\t]*[-*] \\[ \\][ \\t]+\\S[^\\r\\n]*",
+          "multiLine": true
+        },
+        "outputParams": {
+          "matches": "未完成"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:joinlist",
+        "inputParams": {
+          "list": {
+            "varKey": "未完成"
+          },
+          "separator": "\r\n"
+        },
+        "outputParams": {
+          "output": "结果"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:writetextfile",
+        "inputParams": {
+          "filePath": {
+            "varKey": "目标"
+          },
+          "content": {
+            "varKey": "结果"
+          },
+          "encoding": "utf-8",
+          "addNewLine": true
+        }
+      },
+      {
+        "stepRunnerKey": "sys:stop",
+        "inputParams": {
+          "return": {
+            "varKey": "结果"
+          }
+        }
+      }
+    ]
+  }
+}

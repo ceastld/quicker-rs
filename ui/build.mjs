@@ -10,7 +10,7 @@ execFileSync(
 );
 const read = (name) => readFileSync(name, "utf8");
 const wasm = readFileSync("target/wasm32-unknown-unknown/release/quicker_studio.wasm");
-const script = ["catalog", "designer", "runner", "app"]
+const script = ["catalog", "modules", "designer", "scopes", "runner", "app"]
   .map((name) => read("ui/" + name + ".js"))
   .join("\n");
 const data = {

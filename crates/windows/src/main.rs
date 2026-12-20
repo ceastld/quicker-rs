@@ -1,11 +1,14 @@
 #![windows_subsystem = "windows"]
 mod bindings;
 mod catalog;
+mod gestures;
+mod surface;
 mod ui;
 
 use bindings::{Binding, Config, Registrations, Trigger};
 use catalog::{Catalog, Plan};
 use quicker_engine::Options;
+use quicker_windows::bridge::View;
 use quicker_windows::{
     account,
     desktop::{self, Target, wide},
@@ -46,6 +49,8 @@ struct Work {
     options: Options,
 }
 enum Done {
+    SignedOut(Result<String, String>),
+    Ui(u32, Option<quicker_windows::bridge::Command>),
     Ran(Result<String, String>),
     Synced(Result<Option<next::State>, next::Failure>, Stamp),
 }
@@ -79,12 +84,15 @@ fn worker(owner: isize, tx: mpsc::Sender<Done>) -> mpsc::Sender<Work> {
 }
 
 struct App {
+    surface: surface::Surface,
     ui: Ui,
     dir: PathBuf,
     state: Option<next::State>,
     stamp: Stamp,
     catalog: Catalog,
     cfg: Config,
+    // 自动选用备用快捷键时，内存中的有效配置和磁盘默认值可能不同。
+    source: Option<Vec<Binding>>,
     filtered: Vec<usize>,
     edit: Option<usize>,
     paused: bool,
@@ -104,11 +112,13 @@ impl App {
             bindings: Vec::new(),
         };
         let mut app = Self {
+            surface: surface::Surface::default(),
             ui,
             dir,
             state: None,
             stamp: None,
             catalog: Catalog::new(None, &cfg),
+            source: None,
             cfg,
             filtered: vec![],
             edit: None,
@@ -134,13 +144,14 @@ impl App {
         let cfg = Config::load(&self.path());
         self.invalid_config = cfg.is_err();
         if let Ok(config) = &cfg {
+            self.source = self.path().exists().then(|| config.bindings.clone());
             self.cfg = config.clone()
         }
         let key = stamp(&self.cache());
         if self.state.is_none() || key != self.stamp {
             self.stamp = key;
             match next::load(&self.cache()) {
-                Ok(s) => self.state = s.map(next::State::new),
+                Ok(s) => self.state = s.map(|v| next::State::with_profile(v, Some(&self.dir))),
                 Err(e) => {
                     self.state = None;
                     self.rebuild();
@@ -163,8 +174,29 @@ impl App {
         self.reg.apply(&wanted)
     }
     fn rebuild(&mut self) {
-        self.catalog = Catalog::new(self.state.as_ref(), &self.cfg);
-        let result = self.apply();
+        self.catalog = Catalog::with_profile(self.state.as_ref(), &self.cfg, Some(&self.dir));
+        let mut result = self.apply();
+        if result.is_err() && !self.invalid_config && self.source.is_none() && !self.paused {
+            result = Config::available_defaults(|cfg| self.reg.apply(&self.catalog.active(cfg)))
+                .map(|cfg| {
+                    self.cfg = cfg;
+                    self.catalog.route(&self.cfg);
+                    if let Some(panel) = self
+                        .cfg
+                        .bindings
+                        .iter()
+                        .find(|b| b.target == bindings::PANEL)
+                    {
+                        self.ui.balloon(&format!(
+                            "部分默认键已被占用。使用 {} 打开快捷面板。",
+                            panel.trigger
+                        ));
+                    } else {
+                        self.ui
+                            .balloon("默认面板快捷键已被占用。请从托盘管理页选择其他组合。");
+                    }
+                });
+        }
         if result.is_err() {
             self.paused = true;
             let _ = self.apply();
@@ -174,7 +206,8 @@ impl App {
         if let Err(e) = result {
             self.ui.error(&format!("已暂停 · {e}"))
         } else if self.state.is_none() {
-            self.ui.status("点击「登录 / 账号」拉取 Next 动作，或选择本地 JSON。首次使用可按 Ctrl+Alt+F9 测试。")
+            self.ui
+                .status("点击「登录 Next」拉取动作，或点「导入」选择本地 JSON。")
         } else {
             let count = self
                 .catalog
@@ -182,8 +215,9 @@ impl App {
                 .iter()
                 .filter(|c| c.key.starts_with("next:") && c.plan.is_some())
                 .count();
-            self.ui.status(&format!("已预编译 · {count} 个 Next 动作可直接运行。选择动作，填写触发方式，点「绑定 / 更新」。"))
+            self.ui.status(&format!("已预编译 · {count} 个 Next 动作可直接运行。选择动作，填写触发方式，点「保存绑定」。"))
         }
+        self.refresh_panel();
     }
     fn selected(&self) -> Option<usize> {
         self.filtered.get(self.ui.index(406)?).copied()
@@ -297,12 +331,6 @@ impl App {
             .status("正在编辑右侧选中的绑定。要保留它并另加一个触发方式，请先点「新绑定」。");
     }
     fn save(&mut self, remove: bool) -> Result<(), String> {
-        if self.invalid_config {
-            return Err("触发配置格式无效，修复并重载后再保存".into());
-        }
-        if Config::load(&self.path())?.bindings != self.cfg.bindings {
-            return Err("配置已在外部修改，请先重载".into());
-        }
         let mut cfg = self.cfg.clone();
         if remove {
             let i = self.edit.ok_or("请先从右侧选择绑定")?;
@@ -332,6 +360,21 @@ impl App {
                 None => cfg.bindings.push(b),
             }
         }
+        self.persist(cfg)
+    }
+    fn persist(&mut self, cfg: Config) -> Result<(), String> {
+        if self.invalid_config {
+            return Err("触发配置格式无效，修复并重载后再保存".into());
+        }
+        let path = self.path();
+        let current = if path.try_exists().map_err(|e| e.to_string())? {
+            Some(Config::load(&path)?.bindings)
+        } else {
+            None
+        };
+        if current != self.source {
+            return Err("配置已在外部修改，请先重载".into());
+        }
         cfg.validate()?;
         if !self.paused {
             self.reg.apply(&self.catalog.active(&cfg))?
@@ -342,6 +385,7 @@ impl App {
             }
             return Err(e);
         }
+        self.source = Some(cfg.bindings.clone());
         self.cfg = cfg;
         self.catalog.route(&self.cfg);
         self.edit = None;
@@ -376,16 +420,28 @@ impl App {
         }
     }
     fn fire(&mut self, t: Trigger) {
-        if self.paused || self.in_flight.is_some() || !self.catalog.listens(t) {
+        if self.paused || self.is_picking() || self.in_flight.is_some() || !self.catalog.listens(t)
+        {
             return;
         }
         let target = Target::current();
+        // 在输入快捷键时，即使该组合已被注册，也不要在管理窗口上执行原动作。
+        if self.surface_is_visible() && target.app.eq_ignore_ascii_case("quicker-ui.exe") {
+            return;
+        }
         let Some((choice, param)) = self.catalog.resolve(&self.cfg, t, &target.app) else {
             return;
         };
         let Some(plan) = choice.plan.clone() else {
             return;
         };
+        self.start_action(plan, choice.title.clone(), param, target);
+    }
+    fn start_action(&mut self, plan: Plan, title: String, param: String, target: Target) {
+        if matches!(plan, Plan::Panel) {
+            self.panel(target);
+            return;
+        }
         let options = Options::default();
         self.in_flight = Some(options.cancel.clone());
         if self
@@ -393,7 +449,7 @@ impl App {
             .send(Work {
                 plan,
                 param,
-                title: choice.title.clone(),
+                title,
                 target,
                 options,
             })
@@ -420,10 +476,15 @@ impl App {
         thread::spawn(move || {
             let result = match req {
                 next::Request::Pull(login) => next::pull(&path, login, prior.as_deref(), |_, _| {})
-                    .map(|s| Some(next::State::new(s))),
-                next::Request::Clear => next::forget(&path, prior.as_deref())
-                    .map(|_| None)
-                    .map_err(next::Failure::Other),
+                    .map(|s| Some(next::State::with_profile(s, path.parent()))),
+                next::Request::Clear => {
+                    post(
+                        &tx,
+                        hwnd,
+                        Done::SignedOut(next::forget(&path, prior.as_deref())),
+                    );
+                    return;
+                }
                 next::Request::Cancel => unreachable!(),
             };
             post(&tx, hwnd, Done::Synced(result, stamp(&path)));
@@ -433,12 +494,36 @@ impl App {
     fn completed(&mut self) {
         while let Ok(done) = self.rx.try_recv() {
             match done {
+                Done::SignedOut(result) => {
+                    self.syncing = false;
+                    self.cancel();
+                    self.stamp = stamp(&self.cache());
+                    self.state = None;
+                    self.rebuild();
+                    match result {
+                        Ok(message) => self.ui.status(&message),
+                        Err(e) => self
+                            .ui
+                            .error(&format!("已停止使用账号，本机缓存清理失败 · {e}")),
+                    }
+                }
+                Done::Ui(id, command) => {
+                    if let Err(e) = self.handle_ui(id, command) {
+                        self.ui.status(&e);
+                        self.refresh_ui(View::Error);
+                        if !self.surface_is_visible() {
+                            self.ui.balloon(&e);
+                        }
+                    }
+                    continue;
+                }
                 Done::Ran(res) => {
-                    self.in_flight = None;
+                    let success = res.is_ok();
                     match res {
                         Ok(s) => self.ui.status(&s),
                         Err(e) => self.ui.error(&e),
                     }
+                    self.finish_action(success);
                 }
                 Done::Synced(res, stamp) => {
                     self.syncing = false;
@@ -464,12 +549,54 @@ impl App {
                     }
                 }
             }
+            self.refresh_ui(View::Refresh);
+        }
+    }
+    fn import_file(&mut self, path: Option<String>) -> View {
+        let Some(path) = path else {
+            return View::Refresh;
+        };
+        let i = self.catalog.file(&path);
+        self.ui.set(404, "");
+        self.filter(Some(i));
+        View::Imported
+    }
+    fn external_command(&mut self, w: usize) {
+        let result = self.command(w);
+        if let Err(error) = result {
+            self.ui.error(&error);
+            self.refresh_ui(View::Error);
+        } else if matches!(w, PAUSE | RELOAD | SYNC | ACCOUNT) {
+            self.refresh_ui(View::Refresh);
         }
     }
     fn command(&mut self, w: usize) -> Result<(), String> {
         let code = (w >> 16) as u32;
         match w & 0xffff {
-            MANAGE => self.ui.show(),
+            MANAGE => self.open_ui(View::Manage)?,
+            PICK => self.panel(Target::current()),
+            STUDIO => {
+                let path = env::current_exe()
+                    .map_err(|e| e.to_string())?
+                    .with_file_name("Quicker-Studio.html");
+                if !path.is_file() {
+                    return Err("请将 Quicker-Studio.html 放到执行器同一目录".into());
+                }
+                if unsafe {
+                    ShellExecuteW(
+                        self.ui.0,
+                        w!("open"),
+                        wide(&path.to_string_lossy()).as_ptr(),
+                        null(),
+                        null(),
+                        SW_SHOWNORMAL,
+                    )
+                } as isize
+                    <= 32
+                {
+                    return Err("无法打开设计器".into());
+                }
+            }
             EXIT => unsafe { PostQuitMessage(0) },
             2 => self.ui.hide(),
             ACCOUNT | SYNC => self.account(w == SYNC)?,
@@ -477,11 +604,7 @@ impl App {
             406 if code == LBN_SELCHANGE => self.detail(),
             407 if code == LBN_SELCHANGE => self.select_binding(),
             FILE => {
-                if let Some(path) = self.ui.file() {
-                    let i = self.catalog.file(&path);
-                    self.ui.set(404, "");
-                    self.filter(Some(i));
-                }
+                self.import_file(self.ui.file());
             }
             SAVE | REMOVE => self.save(w == REMOVE)?,
             RELOAD if !self.syncing => self.reload(),
@@ -510,15 +633,30 @@ fn start() -> Result<(), String> {
     let mut args = env::args_os().skip(1);
     let mut dir =
         PathBuf::from(env::var_os("APPDATA").ok_or("没有 APPDATA 目录")?).join("QuickerRS");
-    let mut background = false;
+    let mut background = true;
     let mut cmd = MANAGE;
     while let Some(a) = args.next() {
         match a.to_str() {
             Some("--profile") => dir = args.next().ok_or("缺少配置目录")?.into(),
-            Some("--quit") => cmd = EXIT,
-            Some("--reload") => cmd = RELOAD,
+            Some("--manage") => background = false,
+            Some("--panel") => {
+                background = false;
+                cmd = PICK
+            }
+            Some("--quit") => {
+                background = false;
+                cmd = EXIT
+            }
+            Some("--reload") => {
+                background = false;
+                cmd = RELOAD
+            }
             Some("--background") => background = true,
-            _ => return Err("支持 --background、--profile 目录、--reload、--quit".into()),
+            _ => {
+                return Err(
+                    "支持 --manage、--panel、--background、--profile 目录、--reload、--quit".into(),
+                );
+            }
         }
     }
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -548,7 +686,7 @@ fn start() -> Result<(), String> {
             CloseHandle(mutex);
             return Ok(());
         }
-        if cmd != MANAGE {
+        if cmd != MANAGE && cmd != PICK {
             CloseHandle(mutex);
             return Ok(());
         }
@@ -556,8 +694,10 @@ fn start() -> Result<(), String> {
         let taskbar = RegisterWindowMessageW(w!("TaskbarCreated"));
         let tray = ui.tray(NIM_ADD, false);
         let mut app = App::new(ui, dir);
-        if !background || !tray {
-            ui.show()
+        if !tray || (!background && cmd == MANAGE) {
+            app.open_ui(View::Manage)?;
+        } else if cmd == PICK {
+            app.panel(Target::current());
         }
         SetTimer(ui.0, 1, 1500, None);
         let mut msg = MSG::default();
@@ -570,29 +710,49 @@ fn start() -> Result<(), String> {
                         }
                     }
                     WM_INPUT => {
-                        if let Some(t) = bindings::raw_mouse(msg.lParam) {
+                        if let Some(t) = app.reg.raw_mouse(msg.lParam, |trigger, name| {
+                            app.catalog.resolve(&app.cfg, trigger, name).is_some()
+                        }) {
                             app.fire(t)
                         }
                     }
                     TRAY => {
-                        let id = match msg.lParam as u32 {
-                            WM_LBUTTONUP | NIN_BALLOONUSERCLICK => MANAGE,
-                            WM_RBUTTONUP => ui.menu(app.paused),
-                            _ => 0,
-                        };
-                        if let Err(e) = app.command(id) {
-                            ui.error(&e)
+                        match msg.lParam as u32 {
+                            WM_LBUTTONUP | NIN_BALLOONUSERCLICK => app.external_command(MANAGE),
+                            WM_RBUTTONUP => {
+                                // TrackPopupMenu 会把隐藏的消息窗口切到前台，先保存动作目标。
+                                let before = Target::current();
+                                let id = ui.menu(app.paused);
+                                if id == PICK {
+                                    app.panel(before)
+                                } else {
+                                    app.external_command(id)
+                                }
+                            }
+                            _ => {}
                         }
                     }
-                    COMMAND => {
-                        if let Err(e) = app.command(msg.wParam) {
-                            ui.error(&e)
-                        }
-                    }
+                    COMMAND => app.external_command(msg.wParam),
                     READY => app.completed(),
+                    quicker_windows::flow::HOST_COMMAND => {
+                        use quicker_windows::flow as f;
+                        match msg.wParam {
+                            f::OPEN_PANEL => app.request_panel(Target::current()),
+                            f::OPEN_MANAGEMENT => app.external_command(MANAGE),
+                            f::TOGGLE_PAUSE => app.external_command(PAUSE),
+                            f::STOP_ACTIONS => app.cancel(),
+                            _ => {}
+                        }
+                    }
+                    WM_TIMER if msg.wParam == bindings::GESTURE_TIMER => {
+                        if let Some(t) = app.reg.mouse_timer() {
+                            app.fire(t)
+                        }
+                    }
                     WM_TIMER if !app.syncing && stamp(&app.cache()) != app.stamp => {
                         app.cancel();
-                        app.reload()
+                        app.reload();
+                        app.refresh_ui(View::Refresh);
                     }
                     other if other == taskbar => {
                         ui.tray(NIM_ADD, app.paused);

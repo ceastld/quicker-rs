@@ -1,0 +1,80 @@
+{
+  "id": "window-card",
+  "operationType": "xAction",
+  "presentation": {
+    "title": "查看当前窗口的程序信息"
+  },
+  "operationPayload": {
+    "variables": [
+      {
+        "key": "标题",
+        "type": 0
+      },
+      {
+        "key": "进程",
+        "type": 0
+      },
+      {
+        "key": "进程号",
+        "type": 12
+      },
+      {
+        "key": "窗口号",
+        "type": 12
+      },
+      {
+        "key": "路径",
+        "type": 0
+      },
+      {
+        "key": "结果",
+        "type": 0,
+        "isOutput": true
+      }
+    ],
+    "steps": [
+      {
+        "stepRunnerKey": "sys:getwindowtitle",
+        "inputParams": {
+          "which": "foreground"
+        },
+        "outputParams": {
+          "output": "标题",
+          "procName": "进程",
+          "pid": "进程号",
+          "handle": "窗口号",
+          "path": "路径"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:assign",
+        "inputParams": {
+          "input": "$$窗口　{标题}\r\n进程　{进程}（PID {进程号}）\r\n句柄　{窗口号}\r\n路径　{路径}"
+        },
+        "outputParams": {
+          "output": "结果"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:showtext",
+        "inputParams": {
+          "type": "NO_WAIT",
+          "text": {
+            "varKey": "结果"
+          },
+          "title": "当前窗口信息",
+          "autoCloseKey": "=",
+          "updateIfExists": true
+        }
+      },
+      {
+        "stepRunnerKey": "sys:stop",
+        "inputParams": {
+          "return": {
+            "varKey": "结果"
+          }
+        }
+      }
+    ]
+  }
+}

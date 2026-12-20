@@ -1,0 +1,64 @@
+{
+  "id": "quote-selection",
+  "operationType": "xAction",
+  "presentation": {
+    "title": "把选区转成 Markdown 引用"
+  },
+  "operationPayload": {
+    "variables": [
+      {
+        "key": "选区",
+        "type": 0
+      },
+      {
+        "key": "结果",
+        "type": 0,
+        "isOutput": true
+      }
+    ],
+    "steps": [
+      {
+        "stepRunnerKey": "sys:getselectedtext",
+        "inputParams": {
+          "trim": true
+        },
+        "outputParams": {
+          "output": "选区"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:strreplace",
+        "inputParams": {
+          "input": {
+            "varKey": "选区"
+          },
+          "old": "^",
+          "new": "> ",
+          "useRegex": true,
+          "replaceEscapes": false,
+          "multiLine": true
+        },
+        "outputParams": {
+          "output": "结果"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:writeclipboard",
+        "inputParams": {
+          "type": "text",
+          "text": {
+            "varKey": "结果"
+          }
+        }
+      },
+      {
+        "stepRunnerKey": "sys:stop",
+        "inputParams": {
+          "return": {
+            "varKey": "结果"
+          }
+        }
+      }
+    ]
+  }
+}

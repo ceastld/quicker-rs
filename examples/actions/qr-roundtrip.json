@@ -1,0 +1,146 @@
+{
+  "id": "qr-roundtrip",
+  "operationType": "xAction",
+  "presentation": {
+    "title": "生成二维码并回读校验"
+  },
+  "operationPayload": {
+    "variables": [
+      {
+        "key": "内容",
+        "type": 0
+      },
+      {
+        "key": "二维码",
+        "type": 99
+      },
+      {
+        "key": "回读图片",
+        "type": 99
+      },
+      {
+        "key": "识别文本",
+        "type": 0,
+        "isOutput": true
+      },
+      {
+        "key": "一致",
+        "type": 2,
+        "isOutput": true
+      },
+      {
+        "key": "目标",
+        "type": 0,
+        "isInput": true,
+        "defaultValue": "share.png"
+      }
+    ],
+    "steps": [
+      {
+        "stepRunnerKey": "sys:getselectedtext",
+        "inputParams": {
+          "trim": true
+        },
+        "outputParams": {
+          "output": "内容"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:createqrcode",
+        "inputParams": {
+          "code": {
+            "varKey": "内容"
+          },
+          "pixelsPerModule": 6,
+          "drawQuietZones": true
+        },
+        "outputParams": {
+          "img": "二维码"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:writeimagefile",
+        "inputParams": {
+          "content": {
+            "varKey": "二维码"
+          },
+          "filePath": {
+            "varKey": "目标"
+          }
+        }
+      },
+      {
+        "stepRunnerKey": "sys:readfile",
+        "inputParams": {
+          "path": {
+            "varKey": "目标"
+          },
+          "type": "image"
+        },
+        "outputParams": {
+          "image": "回读图片"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:readqrcode",
+        "inputParams": {
+          "img": {
+            "varKey": "回读图片"
+          }
+        },
+        "outputParams": {
+          "code": "识别文本"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:strcompare",
+        "inputParams": {
+          "param1": {
+            "varKey": "识别文本"
+          },
+          "type": "=",
+          "param2": {
+            "varKey": "内容"
+          },
+          "case": true
+        },
+        "outputParams": {
+          "value": "一致"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:if",
+        "inputParams": {
+          "condition": {
+            "varKey": "一致"
+          }
+        },
+        "ifSteps": [
+          {
+            "stepRunnerKey": "sys:notify",
+            "inputParams": {
+              "msg": "$$已回读并校验 {目标}"
+            }
+          }
+        ],
+        "elseSteps": [
+          {
+            "stepRunnerKey": "sys:stop",
+            "inputParams": {
+              "isError": true,
+              "showMessage": "二维码回读内容与选区不一致"
+            }
+          }
+        ]
+      },
+      {
+        "stepRunnerKey": "sys:stop",
+        "inputParams": {
+          "return": {
+            "varKey": "识别文本"
+          }
+        }
+      }
+    ]
+  }
+}

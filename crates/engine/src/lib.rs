@@ -1,10 +1,21 @@
 //! 将 Quicker 组合动作 JSON 编译为可复用的程序。系统输入输出由调用方提供。
 mod data;
+#[cfg(not(target_arch = "wasm32"))]
+mod database;
 mod dates;
 mod expr;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod files;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod images;
 mod model;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native;
+#[cfg(not(target_arch = "wasm32"))]
+mod network;
 mod runtime;
 mod steps;
+mod tables;
 mod value;
 
 pub use model::Program;
@@ -17,6 +28,16 @@ use std::{
     time::Duration,
 };
 pub type Values = Map<String, Value>;
+pub type StateValues = std::collections::HashMap<(String, String), Value>;
+#[derive(Debug, Default)]
+pub struct StateSnapshot {
+    pub generation: u64,
+    pub values: StateValues,
+}
+pub trait StateStore: Send + Sync {
+    fn load(&self) -> Result<StateSnapshot>;
+    fn commit(&self, base: &StateSnapshot, changes: &StateValues) -> Result<()>;
+}
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -143,6 +164,10 @@ pub struct Report {
 
 /// 引擎不直接访问系统。宿主可拒绝读写，默认不提供目录和文件能力。
 pub trait Host {
+    /// 返回 true 时文件步骤和目录授权由宿主统一处理。兼容仅实现 files 与 file_info 的宿主。
+    fn native_files(&self) -> bool {
+        false
+    }
     fn clipboard_sequence(&mut self) -> Result<u32> {
         Err(Error::new("PERMISSION", "该宿主未开放剪贴板监视"))
     }

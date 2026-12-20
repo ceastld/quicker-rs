@@ -10,11 +10,99 @@ use windows_sys::Win32::UI::Shell::*;
 
 struct WindowsHost {
     target: Target,
+    original: Target,
     owner: isize,
+    devices: crate::devices::Devices,
+    progress: crate::progress::Progress,
+    resources: quicker_engine::native::Resources,
+}
+
+/// 确认框可能在动作取消或超时后才返回，确认前后均检查同一次运行的限制。
+pub(crate) fn confirm_while_active(
+    run: &quicker_engine::native::Resources,
+    prompt: impl FnOnce() -> bool,
+) -> Result<()> {
+    run.check()?;
+    let accepted = prompt();
+    run.check()?;
+    if !accepted {
+        return Err(Error::new("CANCELLED", "本次授权已取消"));
+    }
+    Ok(())
 }
 
 impl WindowsHost {
+    fn confirm(&self, title: &str, body: &str) -> Result<()> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        confirm_while_active(&self.resources,||unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                desktop::wide(body).as_ptr(),
+                desktop::wide(title).as_ptr(),
+                MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+            )
+        } == IDYES)
+    }
+    fn resource(
+        &mut self,
+        runner: &str,
+        p: &quicker_engine::Values,
+    ) -> Result<quicker_engine::Values> {
+        use quicker_engine::{Value, Values};
+        let s = |name: &str| p.get(name).and_then(Value::as_str).unwrap_or("");
+        let web = matches!(runner, "http" | "download");
+        if web {
+            let origin = quicker_engine::native::origin(s("url"))?;
+            if !self.resources.allowed(&origin) {
+                self.confirm("Quicker RS · 联网授权",&format!("允许本次动作向以下来源发送请求和动作数据？\n\n{origin}\n\n授权仅本次运行有效。"))?;
+                self.resources.allow_origin(&origin)?;
+            }
+        }
+        let write = matches!(
+            runner,
+            "writetextfile" | "writeimagefile" | "zip" | "download"
+        ) || (runner == "imgprocess" && s("type") == "GenerateIco")
+            || (runner == "fileoperation" && !matches!(s("type"), "enumFiles" | "enumDirs"))
+            || (runner == "http" && s("resulttype") == "File");
+        let read = matches!(
+            runner,
+            "readfile"
+                | "checkpathexists"
+                | "filesystemwatch"
+                | "fileoperation"
+                | "dependencycheck"
+        ) || (runner == "dboperation"
+            && quicker_engine::native::Resources::needs_database_root(p))
+            || (runner == "imageinfo" && s("sourcetype") == "file")
+            || (matches!(
+                runner,
+                "imgtobase64" | "imgprocess" | "readqrcode" | "createqrcode"
+            ) && ["img", "path", "file", "filepath", "icon"].iter().any(|k| {
+                let v = s(k);
+                !v.starts_with("data:") && v.contains(['.', ':', '\\'])
+            }));
+        if (read || write) && self.resources.root.is_none() {
+            let prompt = "授权本次动作读取所选文件夹及其子目录。请选择范围最小的工作目录。";
+            let params = Values::from_iter([("prompt".into(), prompt.into())]);
+            let selected = crate::interaction::execute("selectfolder", &params, &self.target)?;
+            self.resources.check()?;
+            let dir = selected
+                .get("path")
+                .and_then(Value::as_str)
+                .filter(|x| !x.is_empty())
+                .ok_or_else(|| Error::new("CANCELLED", "未选择目录"))?;
+            self.resources.root = Some(dir.into());
+        }
+        if write && !self.resources.writable {
+            let root = self.resources.root.as_ref().unwrap().display();
+            self.confirm("Quicker RS · 写入授权",&format!("本次动作需要在以下目录及其子目录内新建、修改或移动文件。\n\n{root}\n\n请确认动作和目录可信。"))?;
+            self.resources.writable = true;
+        }
+        self.resources.check()?;
+        self.resources.execute(runner, p)
+    }
     fn input(&self, kind: Kind, value: String) -> Result<()> {
+        self.resources.check()?;
         self.target
             .run(Action {
                 name: "组合动作".into(),
@@ -62,12 +150,104 @@ impl WindowsHost {
 }
 
 impl Host for WindowsHost {
+    fn native_files(&self) -> bool {
+        true
+    }
     fn desktop(
         &mut self,
         runner: &str,
         inputs: &quicker_engine::Values,
     ) -> Result<quicker_engine::Values> {
-        crate::system_steps::execute(runner, inputs, &self.target)
+        self.resources.check()?;
+        match runner {
+            "basic-ocr" => crate::ocr::execute(inputs),
+            "dependencycheck" => self.resource(runner, inputs),
+            "quickeroperations" => window_command(self.owner, inputs),
+            "keyinput" | "keyoperation" | "waitkeyboard" | "mouse" | "filetoclipboard"
+            | "getselectedfiles" | "getexplorerpath" => {
+                self.devices.execute(runner, inputs, &self.target)
+            }
+            "reportprogress" | "showwaitwin" => self.progress.execute(runner, inputs),
+            "activateprocessmainwindow" | "restoreactivewindow" => {
+                let restore = runner == "restoreactivewindow";
+                let result = crate::win_actions::execute_with(
+                    runner,
+                    inputs,
+                    if restore {
+                        &self.original
+                    } else {
+                        &self.target
+                    },
+                    &self.resources,
+                )?;
+                let current = Target::current();
+                let (handle, pid) = if restore {
+                    (self.original.hwnd as i64, self.original.pid as u64)
+                } else {
+                    (
+                        result["mainWinHandle"].as_i64().unwrap_or_default(),
+                        result["pid"].as_u64().unwrap_or_default(),
+                    )
+                };
+                if !current.active() || current.hwnd as i64 != handle || current.pid as u64 != pid {
+                    return Err(Error::step("目标窗口已经改变，已取消切换输入目标"));
+                }
+                self.target = current;
+                Ok(result)
+            }
+            "run"
+            | "checkprocessexists"
+            | "waitwindow"
+            | "windowoperations"
+            | "imecontrol"
+            | "selectfileinexplorer"
+            | "shelloperation" => {
+                crate::win_actions::execute_with(runner, inputs, &self.target, &self.resources)
+            }
+            "getclipboardimage" | "writeclipboard" | "showimage" | "pinimage" | "screencapture"
+            | "screencapturepro" | "searchbmp" => {
+                use quicker_engine::{Value, Values};
+                let mut adapted = inputs.clone();
+                for (op, key, mode, path, newmode, dest) in [
+                    ("showimage", "source", "file", "path", "var", "imgvar"),
+                    (
+                        "searchbmp",
+                        "type",
+                        "locateByBitmapFile",
+                        "bmp",
+                        "locateByBitmapVar",
+                        "bmpvar",
+                    ),
+                ] {
+                    if runner == op
+                        && inputs
+                            .get(key)
+                            .and_then(Value::as_str)
+                            .unwrap_or(if runner == "searchbmp" { mode } else { "var" })
+                            == mode
+                    {
+                        let args = Values::from_iter([
+                            ("path".into(), inputs.get(path).cloned().unwrap_or_default()),
+                            ("type".into(), "image".into()),
+                        ]);
+                        let mut out = self.resource("readfile", &args)?;
+                        let img = out
+                            .remove("image")
+                            .ok_or_else(|| Error::step("未读取到图片"))?;
+                        adapted.insert(key.into(), newmode.into());
+                        adapted.insert(dest.into(), img);
+                    }
+                }
+                crate::pictures::execute(runner, &adapted, &self.target)
+            }
+            "userinput" | "select" | "showtext" | "selectfile" | "selectfolder" | "managelist"
+            | "showmenu" | "form" => crate::interaction::execute(runner, inputs, &self.target),
+            "fileoperation" | "checkpathexists" | "readfile" | "writetextfile" | "zip"
+            | "filesystemwatch" | "htmlextract" | "http" | "download" | "dboperation"
+            | "imageinfo" | "imgtobase64" | "imgprocess" | "createqrcode" | "readqrcode"
+            | "writeimagefile" => self.resource(runner, inputs),
+            _ => crate::system_steps::execute(runner, inputs, &self.target),
+        }
     }
     fn clipboard_sequence(&mut self) -> Result<u32> {
         clipboard_win::seq_num()
@@ -82,6 +262,7 @@ impl Host for WindowsHost {
         self.input(Kind::Keys, "Ctrl+C".into())?;
         for _ in 0..50 {
             thread::sleep(Duration::from_millis(10));
+            self.resources.check()?;
             if !self.target.active() {
                 return Err(Error::step("目标窗口已切换，取消读取选区"));
             }
@@ -95,6 +276,7 @@ impl Host for WindowsHost {
         Err(Error::step("未取得原窗口的选中文本"))
     }
     fn emit(&mut self, event: &Event) -> Result<()> {
+        self.resources.check()?;
         match event {
             Event::Clipboard { text } => {
                 clipboard_win::set_clipboard_string(text).map_err(|_| Error::step("无法写入剪贴板"))
@@ -134,9 +316,7 @@ impl Host for WindowsHost {
                     app: String::new(),
                     alias: String::new(),
                 };
-                if !desktop::confirm_open(&action) {
-                    return Err(Error::new("CANCELLED", "已取消打开网址"));
-                }
+                confirm_while_active(&self.resources, || desktop::confirm_open(&action))?;
                 self.target.run(action).map_err(Error::step)
             }
         }
@@ -154,12 +334,52 @@ pub fn run_with(
     owner: isize,
     opts: &Options,
 ) -> Result<quicker_engine::Report> {
-    let mut host = WindowsHost { target, owner };
+    let mut host = WindowsHost {
+        original: target.clone(),
+        target,
+        owner,
+        devices: crate::devices::Devices::new(opts),
+        progress: crate::progress::Progress::new(opts.cancel.clone(), opts.timeout),
+        resources: quicker_engine::native::Resources::for_run(opts),
+    };
     engine.run(id, opts, &mut host)
+}
+
+pub const HOST_COMMAND: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 38;
+pub const OPEN_PANEL: usize = 1;
+pub const OPEN_MANAGEMENT: usize = 2;
+pub const TOGGLE_PAUSE: usize = 3;
+pub const STOP_ACTIONS: usize = 4;
+fn window_command(owner: isize, inputs: &quicker_engine::Values) -> Result<quicker_engine::Values> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetDlgItem, PostMessageW};
+    let op = inputs
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("showPanel");
+    let id = match op {
+        "showPanel" | "showSearch" => OPEN_PANEL,
+        "showDashboardWindow" | "showConfigWindow" => OPEN_MANAGEMENT,
+        "togglePause" => TOGGLE_PAUSE,
+        "stopAllActions" => STOP_ACTIONS,
+        _ => return Err(Error::step("此 Quicker 控制指令暂不可用")),
+    };
+    if owner == 0 || unsafe { GetDlgItem(owner as _, 401) }.is_null() {
+        return Err(Error::step("需要通过常驻执行器运行此指令"));
+    }
+    if unsafe { PostMessageW(owner as _, HOST_COMMAND, id, 0) } == 0 {
+        return Err(Error::step("无法投递执行器命令"));
+    }
+    Ok(Default::default())
 }
 
 /// 本地 JSON 用路径和文件版本复用编译结果。只有用户触发才读取文件。
 pub fn local_engine(path: &str) -> Result<std::sync::Arc<Engine>> {
+    local_engine_in(path, None)
+}
+pub fn local_engine_in(
+    path: &str,
+    profile: Option<&std::path::Path>,
+) -> Result<std::sync::Arc<Engine>> {
     use std::{
         collections::HashMap,
         fs,
@@ -173,6 +393,12 @@ pub fn local_engine(path: &str) -> Result<std::sync::Arc<Engine>> {
         engine: Arc<Engine>,
     }
     static CACHE: OnceLock<Mutex<HashMap<String, Cached>>> = OnceLock::new();
+    let cache_key = format!(
+        "{}\0{path}",
+        profile
+            .unwrap_or_else(|| std::path::Path::new(""))
+            .display()
+    );
     let meta = fs::symlink_metadata(path).map_err(|e| Error::step(e.to_string()))?;
     if !meta.is_file() || meta.file_attributes() & 0x441400 != 0 || meta.len() > 32 * 1024 * 1024 {
         return Err(Error::step(
@@ -181,7 +407,7 @@ pub fn local_engine(path: &str) -> Result<std::sync::Arc<Engine>> {
     }
     let modified = meta.modified().map_err(|e| Error::step(e.to_string()))?;
     let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
-    if let Some(c) = cache.get(path)
+    if let Some(c) = cache.get(&cache_key)
         && c.size == meta.len()
         && c.modified == modified
     {
@@ -189,14 +415,18 @@ pub fn local_engine(path: &str) -> Result<std::sync::Arc<Engine>> {
     }
     let source = fs::read_to_string(path).map_err(|e| Error::step(e.to_string()))?;
     let mut engine = Engine::new();
+    engine.set_state_store(match profile {
+        Some(dir) => crate::state_store::local_in(dir, std::path::Path::new(path)),
+        None => crate::state_store::local(std::path::Path::new(path)),
+    });
     engine.register("main", quicker_engine::Program::compile(&source)?)?;
-    engine.check("main", false)?;
+    engine.check("main", true)?;
     let engine = Arc::new(engine);
     if cache.len() >= 32 {
         cache.retain(|_, v| Arc::strong_count(&v.engine) > 1);
     }
     cache.insert(
-        path.to_owned(),
+        cache_key,
         Cached {
             modified,
             size: meta.len(),
@@ -215,6 +445,37 @@ pub fn run_file(path: &str, target: Target, owner: isize) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn cancellation_and_timeout_in_confirmation_invalidate_approval() {
+        let opts = Options::default();
+        let run = quicker_engine::native::Resources::for_run(&opts);
+        let result = confirm_while_active(&run, || {
+            opts.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            true
+        });
+        assert_eq!(result.unwrap_err().code, "CANCELLED");
+        assert_eq!(
+            confirm_while_active(&run, || panic!("取消后不再确认"))
+                .unwrap_err()
+                .code,
+            "CANCELLED"
+        );
+        let opts = Options {
+            timeout: Duration::from_millis(10),
+            ..Default::default()
+        };
+        let run = quicker_engine::native::Resources::for_run(&opts);
+        assert_eq!(
+            confirm_while_active(&run, || {
+                thread::sleep(Duration::from_millis(20));
+                true
+            })
+            .unwrap_err()
+            .code,
+            "TIMEOUT"
+        );
+    }
+    #[test]
     fn file_is_recompiled_when_content_changes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("local.json");
@@ -230,3 +491,6 @@ mod tests {
         assert!(local_engine(key).is_err());
     }
 }
+#[cfg(test)]
+#[path = "host_behavior.rs"]
+mod host_behavior;

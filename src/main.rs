@@ -26,7 +26,7 @@ enum Slot {
 
 enum SyncOutcome {
     Loaded(next::State),
-    SignedOut { revoked: bool },
+    SignedOut(String),
 }
 
 enum Event {
@@ -260,7 +260,7 @@ fn start(
                             thread::spawn(move || {
                                 let result = match request {
                                     next::Request::Clear => next::forget(&path, prior.as_deref())
-                                        .map(|revoked| SyncOutcome::SignedOut { revoked })
+                                        .map(SyncOutcome::SignedOut)
                                         .map_err(next::Failure::Other),
                                     next::Request::Pull(login) => {
                                         next::pull(&path, login, prior.as_deref(), |n, total| {
@@ -294,17 +294,10 @@ fn start(
                             next = Some(state);
                             reset_source = true;
                         }
-                        Ok(SyncOutcome::SignedOut { revoked }) => {
+                        Ok(SyncOutcome::SignedOut(message)) => {
                             next = None;
                             reset_source = true;
-                            notice = Some(
-                                if revoked {
-                                    "已退出并清除本机账号缓存"
-                                } else {
-                                    "本机已退出，未能确认服务端会话已撤销"
-                                }
-                                .into(),
-                            );
+                            notice = Some(message);
                         }
                         Err(next::Failure::Expired) => {
                             if let Some(s) = next

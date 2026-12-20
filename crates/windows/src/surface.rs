@@ -1,0 +1,535 @@
+//! GPUI 的生存期从第一次显示开始。只有子进程继承的匿名管道可以发来编辑命令。
+use super::{App, Done, Plan, Target, post, ui::*};
+use quicker_windows::{
+    bridge::{Action, Command, Entry, Snapshot, View},
+    config::Kind,
+};
+use std::{
+    collections::HashSet,
+    env,
+    io::{BufRead, BufReader, Write},
+    process::{Command as Process, Stdio},
+    sync::mpsc,
+    thread,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+
+struct Client {
+    id: u32,
+    tx: mpsc::Sender<Snapshot>,
+}
+#[derive(Default)]
+pub(super) struct Surface {
+    client: Option<Client>,
+    epoch: u64,
+    visible: bool,
+    target: Option<Target>,
+    panel_keys: HashSet<String>,
+    pending_panel: Option<Target>,
+}
+fn launch(app: &App) -> Result<Client, String> {
+    let path = env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name("quicker-ui.exe");
+    let mut child = Process::new(path)
+        .arg("--pipe")
+        .arg(std::process::id().to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("启动 GPUI 失败，请将 quicker-ui.exe 放在执行器旁边 · {e}"))?;
+    let id = child.id();
+    let mut input = child.stdin.take().ok_or("无法与 GPUI 建立写管道")?;
+    let output = child.stdout.take().ok_or("无法与 GPUI 建立读管道")?;
+    let (tx, rx) = mpsc::channel::<Snapshot>();
+    thread::spawn(move || {
+        for s in rx {
+            let Ok(mut buf) = serde_json::to_vec(&s) else {
+                break;
+            };
+            buf.push(b'\n');
+            if input.write_all(&buf).is_err() {
+                break;
+            }
+        }
+    });
+    let owner = app.ui.0 as isize;
+    let done = app.tx.clone();
+    thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if let Ok(c) = serde_json::from_str::<Command>(&line) {
+                post(&done, owner, Done::Ui(id, Some(c)));
+            }
+        }
+        let _ = child.wait();
+        post(&done, owner, Done::Ui(id, None));
+    });
+    Ok(Client { id, tx })
+}
+impl App {
+    /// 组合动作发来的 showPanel 在工作线程投递完成消息之前到达，必须先释放当前动作。
+    pub(super) fn request_panel(&mut self, target: Target) {
+        if self.in_flight.is_some() {
+            self.surface.pending_panel = Some(target);
+        } else {
+            self.panel(target);
+        }
+    }
+    pub(super) fn finish_action(&mut self, success: bool) {
+        let cancelled = self
+            .in_flight
+            .take()
+            .is_none_or(|token| token.load(std::sync::atomic::Ordering::Relaxed));
+        if let Some(target) = self.surface.pending_panel.take()
+            && success
+            && !cancelled
+            && !self.paused
+        {
+            self.panel(target)
+        }
+    }
+    pub(super) fn refresh_panel(&mut self) {
+        // 目录重建后，同一个 key 可能已有新的动作正文。旧页面的选择必须作废。
+        if self.is_picking()
+            && let Err(error) = self.open_ui(View::Panel)
+        {
+            self.surface.target = None;
+            self.surface.visible = false;
+            self.ui.error(&error);
+        }
+    }
+    pub(super) fn surface_is_visible(&self) -> bool {
+        self.surface.visible
+    }
+    pub(super) fn is_picking(&self) -> bool {
+        self.surface.target.is_some()
+    }
+    pub(super) fn panel(&mut self, target: Target) {
+        if self.is_picking() {
+            return;
+        }
+        if self.paused || self.in_flight.is_some() {
+            self.ui.balloon("请恢复监听或等待当前动作结束后打开面板");
+            return;
+        }
+        self.surface.target = Some(target);
+        if let Err(e) = self.open_ui(View::Panel) {
+            self.surface.target = None;
+            self.ui.error(&e);
+        }
+    }
+    fn entries(&self, panel: bool, app: &str) -> Vec<Entry> {
+        let mut entries = vec![];
+        let mut seen = HashSet::new();
+        let mut add = |key: &str| {
+            if !seen.insert(key.to_owned()) {
+                return;
+            }
+            let Some(c) = self.catalog.get(key) else {
+                return;
+            };
+            if panel && (c.plan.is_none() || matches!(c.plan, Some(Plan::Panel))) {
+                return;
+            }
+            if panel && key.starts_with("file:") && !self.catalog.file_matches(key, app) {
+                return;
+            }
+            if panel
+                && let Some(Plan::Basic(a)) = &c.plan
+                && !a.app.is_empty()
+                && !a.app.eq_ignore_ascii_case(app)
+            {
+                return;
+            }
+            let kind = match &c.plan {
+                Some(Plan::Basic(a)) => match a.kind {
+                    Kind::Keys => "keys",
+                    Kind::Open => "open",
+                    Kind::Text => "text",
+                    Kind::Flow => "flow",
+                },
+                Some(Plan::Flow(..)) => "flow",
+                Some(Plan::Panel) => "panel",
+                None => "unknown",
+            };
+            entries.push(Entry {
+                key: key.to_owned(),
+                title: c.title.clone(),
+                detail: c.detail.clone(),
+                kind: kind.into(),
+                available: c.plan.is_some(),
+            });
+        };
+        if panel {
+            if let Some(s) = &self.state {
+                for i in s.library.current(app) {
+                    add(&format!("next:{}", s.library.actions[i].key));
+                }
+            }
+            let mut bound = HashSet::new();
+            for b in &self.cfg.bindings {
+                bound.insert(b.target.as_str());
+                if !b.app.is_empty() && b.app.eq_ignore_ascii_case(app) {
+                    add(&b.target)
+                }
+            }
+            for b in &self.cfg.bindings {
+                if b.app.is_empty() {
+                    add(&b.target)
+                }
+            }
+            for c in &self.catalog.list {
+                if c.key.starts_with("local:")
+                    || (c.key.starts_with("file:") && !bound.contains(c.key.as_str()))
+                {
+                    add(&c.key)
+                }
+            }
+            add(crate::bindings::DEMO);
+        } else {
+            for c in &self.catalog.list {
+                add(&c.key)
+            }
+        }
+        entries
+    }
+    fn snapshot(&self, view: View) -> Snapshot {
+        let app = self
+            .surface
+            .target
+            .as_ref()
+            .map(|t| t.app.clone())
+            .unwrap_or_default();
+        let entries = self.entries(view == View::Panel, &app);
+        let account = self
+            .state
+            .as_ref()
+            .map(|s| {
+                s.snapshot
+                    .user
+                    .as_ref()
+                    .map(|u| {
+                        if u.name.is_empty() {
+                            u.username.clone()
+                        } else {
+                            u.name.clone()
+                        }
+                    })
+                    .unwrap_or_else(|| "已加载 Next".into())
+            })
+            .unwrap_or_default();
+        let selected = self
+            .selected()
+            .map(|i| self.catalog.list[i].key.clone())
+            .unwrap_or_default();
+        Snapshot {
+            view,
+            epoch: self.surface.epoch,
+            account,
+            app,
+            entries,
+            bindings: if view == View::Panel {
+                vec![]
+            } else {
+                self.cfg.bindings.clone()
+            },
+            paused: self.paused,
+            syncing: self.syncing,
+            status: self.ui.text(416),
+            selected,
+        }
+    }
+    pub(super) fn open_ui(&mut self, view: View) -> Result<(), String> {
+        if self.surface.client.is_none() {
+            self.surface.client = Some(launch(self)?);
+        }
+        self.surface.epoch = self.surface.epoch.wrapping_add(1);
+        if view == View::Manage {
+            self.surface.target = None
+        }
+        let snapshot = self.snapshot(view);
+        self.surface.panel_keys.clear();
+        if view == View::Panel {
+            self.surface
+                .panel_keys
+                .extend(snapshot.entries.iter().map(|entry| entry.key.clone()));
+        }
+        let client = self.surface.client.as_ref().unwrap();
+        unsafe {
+            AllowSetForegroundWindow(client.id);
+        }
+        client
+            .tx
+            .send(snapshot)
+            .map_err(|_| "GPUI 已断开，请重新打开".to_owned())?;
+        self.surface.visible = true;
+        Ok(())
+    }
+    pub(super) fn refresh_ui(&self, view: View) {
+        if self.surface.visible
+            && !self.is_picking()
+            && let Some(client) = &self.surface.client
+        {
+            let _ = client.tx.send(self.snapshot(view));
+        }
+    }
+    pub(super) fn handle_ui(&mut self, id: u32, command: Option<Command>) -> Result<(), String> {
+        if self.surface.client.as_ref().map(|c| c.id) != Some(id) {
+            return Ok(());
+        }
+        let Some(command) = command else {
+            let visible = self.surface.visible;
+            self.surface.client = None;
+            self.surface.visible = false;
+            self.surface.target = None;
+            if visible {
+                return Err("GPUI 界面已退出，执行器继续监听".into());
+            }
+            return Ok(());
+        };
+        if self.surface.epoch != command.epoch || !self.surface.visible {
+            return Ok(());
+        }
+        let mut result = View::Refresh;
+        match command.action {
+            Action::Hide => {
+                self.surface.visible = false;
+                self.surface.target = None;
+                return Ok(());
+            }
+            Action::Manage => return self.open_ui(View::Manage),
+            Action::Pick(key) => {
+                let target = self.surface.target.take().ok_or("快捷面板未打开")?;
+                self.surface.visible = false;
+                if !self.surface.panel_keys.contains(&key) {
+                    return Err("动作不在当前面板中，请重新选择".into());
+                }
+                if self.paused || self.in_flight.is_some() {
+                    return Err("执行器暂停或正忙".into());
+                }
+                let c = self.catalog.get(&key).ok_or("动作已变化，请重新选择")?;
+                let plan = c.plan.clone().ok_or("该动作暂不支持")?;
+                target.restore();
+                self.start_action(plan, c.title.clone(), String::new(), target);
+                return Ok(());
+            }
+            _ if self.is_picking() => return Err("请先打开管理页".into()),
+            Action::Import => result = self.import_file(self.ui.file()),
+            Action::Save(original, value) => {
+                let mut cfg = self.cfg.clone();
+                let choice = self.catalog.get(&value.target).ok_or("请先选择动作")?;
+                if choice.plan.is_none() {
+                    return Err(choice.detail.clone());
+                }
+                if !value.param.is_empty() && !matches!(choice.plan, Some(Plan::Flow(..))) {
+                    return Err("仅组合动作接受参数".into());
+                }
+                if let Some(old) = original {
+                    let row = cfg
+                        .bindings
+                        .iter_mut()
+                        .find(|b| **b == old)
+                        .ok_or("原绑定已修改，请重载")?;
+                    *row = value;
+                } else {
+                    cfg.bindings.push(value);
+                }
+                self.persist(cfg)?;
+                result = View::Saved;
+            }
+            Action::Remove(old) => {
+                let mut cfg = self.cfg.clone();
+                let i = cfg
+                    .bindings
+                    .iter()
+                    .position(|b| *b == old)
+                    .ok_or("绑定已变化，请重载")?;
+                cfg.bindings.remove(i);
+                self.persist(cfg)?;
+                result = View::Saved;
+            }
+            Action::Account => self.command(ACCOUNT)?,
+            Action::Sync => self.command(SYNC)?,
+            Action::Pause => self.command(PAUSE)?,
+            Action::Reload => self.command(RELOAD)?,
+            Action::Studio => {
+                self.command(STUDIO)?;
+                return Ok(());
+            }
+        }
+        self.refresh_ui(result);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Binding, Config, bindings::DEMO};
+    use quicker_windows::next;
+    use serde_json::json;
+    use std::{
+        fs,
+        path::Path,
+        sync::{Arc, atomic::AtomicBool},
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, IsWindowVisible};
+
+    // 使用自建隐藏消息窗口与模拟管道。不启动 GPUI，不注册触发键，也不发送桌面输入。
+    fn fixture(test: impl FnOnce(&mut App, &mpsc::Receiver<Snapshot>, &Path)) {
+        let dir = tempfile::tempdir().unwrap();
+        Config { bindings: vec![] }
+            .save(&dir.path().join("triggers.json"))
+            .unwrap();
+        let ui = Ui::create("Quicker RS · 路由测试").unwrap();
+        let mut app = App::new(ui, dir.path().to_owned());
+        let (tx, rx) = mpsc::channel();
+        app.surface.client = Some(Client {
+            id: std::process::id(),
+            tx,
+        });
+        test(&mut app, &rx, dir.path());
+        drop(app);
+        unsafe {
+            assert_eq!(IsWindowVisible(ui.0), 0);
+            DestroyWindow(ui.0);
+        }
+    }
+    fn send(app: &mut App, epoch: u64, action: Action) -> Result<(), String> {
+        app.handle_ui(std::process::id(), Some(Command { epoch, action }))
+    }
+
+    #[test]
+    fn deferred_panel_requires_success_and_active_token() {
+        fixture(|app, rx, _| {
+            for (success, cancel) in [(false, false), (true, true), (true, false)] {
+                app.in_flight = Some(Arc::new(AtomicBool::new(cancel)));
+                let mut target = Target::default();
+                target.app = "editor.exe".into();
+                app.request_panel(target);
+                assert!(!app.is_picking());
+                assert!(rx.try_recv().is_err());
+                app.finish_action(success);
+                assert!(app.in_flight.is_none());
+                if !success || cancel {
+                    assert!(rx.try_recv().is_err());
+                    continue;
+                }
+                let panel = rx.try_recv().unwrap();
+                assert_eq!(panel.view, View::Panel);
+                assert_eq!(panel.app, "editor.exe");
+                assert!(app.is_picking());
+            }
+        });
+    }
+
+    #[test]
+    fn reload_invalidates_old_panel_and_rejects_invisible_actions() {
+        fixture(|app, rx, _| {
+            app.panel(Target::default());
+            let old = rx.try_recv().unwrap();
+            assert!(old.entries.iter().any(|e| e.key == DEMO));
+            app.external_command(RELOAD);
+            let current = rx.try_recv().unwrap();
+            assert_ne!(old.epoch, current.epoch);
+            send(app, old.epoch, Action::Pick(DEMO.into())).unwrap();
+            assert!(app.is_picking());
+            assert!(app.in_flight.is_none());
+            assert!(
+                send(
+                    app,
+                    current.epoch,
+                    Action::Pick(crate::bindings::PANEL.into())
+                )
+                .is_err()
+            );
+            assert!(!app.is_picking());
+            assert!(app.in_flight.is_none());
+        });
+    }
+
+    #[test]
+    fn manager_receives_external_updates_and_import_cancellation_is_neutral() {
+        fixture(|app, rx, root| {
+            app.open_ui(View::Manage).unwrap();
+            let epoch = rx.try_recv().unwrap().epoch;
+            let previous = app.selected().unwrap();
+            assert_eq!(app.import_file(None), View::Refresh);
+            assert_eq!(app.selected(), Some(previous));
+            let file = root.join("local.json");
+            fs::write(&file, r#"{"steps":[{"stepRunnerKey":"sys:comment"}]}"#).unwrap();
+            assert_eq!(
+                app.import_file(Some(file.to_string_lossy().into_owned())),
+                View::Imported
+            );
+            assert_eq!(
+                app.snapshot(View::Imported).selected,
+                format!("file:{}", file.display())
+            );
+            for command in [PAUSE, RELOAD] {
+                app.external_command(command);
+                let data = rx.try_recv().unwrap();
+                assert_eq!(data.view, View::Refresh);
+                assert_eq!(data.epoch, epoch);
+                assert!(data.paused);
+            }
+        });
+    }
+
+    #[test]
+    fn panel_applies_next_scenes_and_local_app_restrictions() {
+        fixture(|app, _, root| {
+            let file = root.join("word.json");
+            let local = root.join("editor.json");
+            let body = r#"{"steps":[{"stepRunnerKey":"sys:comment"}]}"#;
+            for path in [&file, &local] {
+                fs::write(path, body).unwrap()
+            }
+            fs::write(
+                root.join("actions.json"),
+                json!({"hotkey":"Ctrl+Alt+F9","actions":[
+                    {"name":"本地动作","kind":"flow","value":local,"app":"EDITOR.EXE"}
+                ]})
+                .to_string(),
+            )
+            .unwrap();
+            let scoped = format!("file:{}", file.display());
+            let editor = format!("file:{}", local.display());
+            app.cfg.bindings = vec![Binding {
+                trigger: "X1".into(),
+                target: scoped.clone(),
+                app: "word.exe".into(),
+                param: String::new(),
+            }];
+            let items=["word","common"].map(|id|json!({"meta":{"key":id,"id":id,"title":id,"type":1,"etag":"1"},"content":body}));
+            let snapshot = serde_json::from_value(json!({
+                "origin":"test","scope":"demo","items":items,"synced_at":"test","scenes":[
+                {"exe":"_global","name":"global","groups":[],"entries":[{"actionId":"common"}]},
+                {"exe":"word","name":"Word","groups":[],"entries":[{"actionId":"word"}]}]
+            }))
+            .unwrap();
+            app.state = Some(next::State::with_profile(snapshot, Some(root)));
+            app.catalog =
+                super::super::Catalog::with_profile(app.state.as_ref(), &app.cfg, Some(root));
+            let keys = |panel, app_name| {
+                app.entries(panel, app_name)
+                    .into_iter()
+                    .map(|e| e.key)
+                    .collect::<HashSet<_>>()
+            };
+            let word = keys(true, "Word.exe");
+            assert!(word.contains("next:demo:word") && word.contains("next:demo:common"));
+            assert!(word.contains(&scoped) && !word.contains(&editor));
+            let other = keys(true, "editor.exe");
+            assert!(!other.contains("next:demo:word") && other.contains("next:demo:common"));
+            assert!(!other.contains(&scoped) && other.contains(&editor));
+            let manager = keys(false, "");
+            assert!(
+                manager.contains("next:demo:word")
+                    && manager.contains(&scoped)
+                    && manager.contains(&editor)
+            );
+        });
+    }
+}
