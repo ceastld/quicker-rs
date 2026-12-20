@@ -2,7 +2,7 @@
 
 **114 / 153 项（74.5%）有可定位的处理逻辑。** 其中不少只实现了常用参数。另有 1 项只产生报告事件，1 项按设计跳过，37 项未登记。这个比例只统计模块入口，无法用来估计完整动作能否运行。
 
-有处理逻辑的 114 项中，80 项有至少一种常用行为的断言，另外 34 项需要补充行为验证。系统事件、隐藏窗口、控件和目标字段的证据各有边界，下表分开列出。
+有处理逻辑的 114 项中，84 项有至少一种常用行为的断言，另外 30 项需要补充行为验证。系统事件、隐藏窗口、控件和目标字段的证据各有边界，下表分开列出。
 
 ## 统计方法
 
@@ -24,18 +24,18 @@ AI 测试使用本机回环模拟服务核对请求内容、响应处理与变�
 | 变量与计算 | 13 | 13 | 13 | 12 | 0 |
 | 交互与窗口 | 16 | 11 | 11 | 3 | 5 |
 | 剪贴板 | 6 | 6 | 6 | 3 | 0 |
-| 文件与系统 | 16 | 15 | 15 | 9 | 1 |
+| 文件与系统 | 16 | 15 | 15 | 11 | 1 |
 | 键盘与鼠标 | 8 | 6 | 6 | 2 | 2 |
 | 图像与屏幕 | 10 | 9 | 9 | 7 | 1 |
 | 网络与脚本 | 9 | 5 | 5 | 5 | 4 |
-| 其他模块 | 51 | 27 | 26 | 16 | 24 |
-| 去重合计 | 153 | 116 | 114 | 80 | 37 |
+| 其他模块 | 51 | 27 | 26 | 18 | 24 |
+| 去重合计 | 153 | 116 | 114 | 84 | 37 |
 
 ## 测试证据
 
 | 标签 | 模块数 | 证据边界 |
 | --- | ---: | --- |
-| 动作 | 53 | 测试执行组合动作或内存宿主路径，可能共用同一条动作。 |
+| 动作 | 57 | 测试执行组合动作或内存宿主路径，可能共用同一条动作。 |
 | 用例 | 15 | 针对模块或执行器的功能回归，包含合成图片和临时目录。 |
 | 隐藏 | 4 | 自建隐藏窗口验证移动、等待、后台截图像素和常驻命令投递。命令接收后的面板操作未验证。 |
 | 控件 | 2 | 更新隐藏原生控件并回读文本、数值和按钮状态。未验证可见窗口及异步生命周期。 |
@@ -43,9 +43,9 @@ AI 测试使用本机回环模拟服务核对请求内容、响应处理与变�
 | 事件 | 5 | 核对事件参数、顺序以及宿主接收结果。未投递真实按键、通知或网址。只生成报告的 log 单列，不计入行为合计。 |
 | 条件 | 1 | 本机 OCR 语言包存在时验证合成图片文字，缺少语言包时跳过。未计入常用行为合计。 |
 | 拦截 | 1 | 只检查下游收到的输入。示例内容可核对，界面效果仍需验证。 |
-| 局部 | 15 | 只验证参数、辅助函数、几何、离屏数据或窗口状态，不证明真实交互。 |
+| 局部 | 12 | 只验证参数、辅助函数、几何、离屏数据或窗口状态，不证明真实交互。 |
 | 边界 | 0 | 只登记了限制、错误或拒绝路径。 |
-| 拒绝 | 4 | 仅断言未授权宿主拒绝请求。 |
+| 拒绝 | 3 | 仅断言未授权宿主拒绝请求。 |
 | 未登记 | 51 | 本清单尚未登记直接测试证据。 |
 
 每个键按首个证据标签归类，其他相关测试一并列在逐项索引中。行为合计只统计有实现的动作、用例、隐藏、控件、目标和事件六类。同一测试可以验证多个模块。
@@ -54,7 +54,7 @@ AI 测试使用本机回环模拟服务核对请求内容、响应处理与变�
 
 以下模块已有处理逻辑，目前没有登记无条件的行为证据，或只验证了局部、拦截和失败路径。
 
-`activateprocessmainwindow`、`basic-ocr`、`checkprocessexists`、`filetoclipboard`、`form`、`gentempfilepath`、`getclipboardfiles`、`getclipboardimage`、`getexplorerpath`、`getfolderpath`、`getselectedfiles`、`getsysinfo`、`imecontrol`、`keyinput`、`keyoperation`、`managelist`、`mouse`、`msgbox`、`pinimage`、`playsound`、`restoreactivewindow`、`run`、`screencapturepro`、`select`、`selectfile`、`selectfileinexplorer`、`selectfolder`、`shelloperation`、`showimage`、`showmenu`、`showtext`、`textselecttools`、`userinput`、`waitkeyboard`
+`activateprocessmainwindow`、`basic-ocr`、`filetoclipboard`、`form`、`getclipboardfiles`、`getclipboardimage`、`getexplorerpath`、`getselectedfiles`、`imecontrol`、`keyinput`、`keyoperation`、`managelist`、`mouse`、`msgbox`、`pinimage`、`playsound`、`restoreactivewindow`、`run`、`screencapturepro`、`select`、`selectfile`、`selectfileinexplorer`、`selectfolder`、`shelloperation`、`showimage`、`showmenu`、`showtext`、`textselecttools`、`userinput`、`waitkeyboard`
 
 ## 优先补齐的差距
 
@@ -156,12 +156,12 @@ AI 测试使用本机回环模拟服务核对请求内容、响应处理与变�
 | --- | --- | --- | --- | --- |
 | `activateprocessmainwindow` | 窗口 | 有实现 · 激活主窗口 | [process.rs · activate](../src/win_actions/process.rs) | — |
 | `checkpathexists` | 文件 | 有实现 · 路径信息和摘要 | [operations.rs · info](../crates/engine/src/files/operations.rs) | 用例 · [files.rs · file_info_hashes_and_scope](../crates/engine/tests/files.rs) |
-| `checkprocessexists` | 窗口 | 有实现 · 进程匹配 | [process.rs · exists](../src/win_actions/process.rs) | 局部 · [process.rs · process_matching](../src/win_actions/process.rs) |
+| `checkprocessexists` | 窗口 | 有实现 · 进程匹配 | [process.rs · exists](../src/win_actions/process.rs) | 动作 · [host_behavior.rs · process_query_binds_own_pid_and_clears_missing_result](../src/host_behavior.rs)<br>局部 · [process.rs · process_matching](../src/win_actions/process.rs) |
 | `everythingsearch` | 未登记 | 缺失 | — | — |
 | `fileoperation` | 文件 | 有实现 · 授权目录中的枚举、创建、复制与移动 | [operations.rs · operation](../crates/engine/src/files/operations.rs) | 用例 · [files.rs · enumerate_copy_rename_and_count](../crates/engine/tests/files.rs) |
 | `getcurrenttime` | 日期 | 有实现 · 时间源、增减和格式化 | [dates.rs · execute](../crates/engine/src/dates.rs) | 动作 · [modules.rs · date_timestamp_and_time_span](../crates/engine/tests/modules.rs) |
 | `getselectedfiles` | 输入 | 有实现 · 资源管理器选区和路径 | [devices.rs · explorer](../src/devices.rs) | — |
-| `getsysinfo` | 系统 | 有实现 · 部分系统信息 | [system_steps.rs · execute](../src/system_steps.rs) | 拒绝 · [modules.rs · desktop_capabilities_require_a_host](../crates/engine/tests/modules.rs) |
+| `getsysinfo` | 系统 | 有实现 · 部分系统信息 | [system_steps.rs · execute](../src/system_steps.rs) | 动作 · [host_behavior.rs · uptime_is_bounded_by_system_ticks](../src/host_behavior.rs)<br>拒绝 · [modules.rs · desktop_capabilities_require_a_host](../crates/engine/tests/modules.rs) |
 | `getwindowtitle` | 系统 | 有实现 · 前台窗口或进程信息 | [system_steps.rs · foreground](../src/system_steps.rs) | 目标 · [host_behavior.rs · window_card_example_renders_an_owned_hidden_target](../src/host_behavior.rs)<br>拒绝 · [modules.rs · desktop_capabilities_require_a_host](../crates/engine/tests/modules.rs) |
 | `openurl` | 事件 | 有实现 · 由宿主确认后打开网址 | [steps.rs · execute](../crates/engine/src/steps.rs) | 事件 · [semantics.rs · event_payloads_and_delivery_order_are_preserved](../crates/engine/tests/semantics.rs) |
 | `readfile` | 文件 | 有实现 · 读取文本或图片 | [text.rs · read](../crates/engine/src/files/text.rs) | 动作 · [semantics.rs · authorized_local_dependency_and_image_roundtrip](../crates/engine/tests/semantics.rs)<br>用例 · [files.rs · text_encoding_bom_and_append](../crates/engine/tests/files.rs) |
@@ -233,11 +233,11 @@ AI 测试使用本机回环模拟服务核对请求内容、响应处理与变�
 | `excelreadwrite` | 文档 | 有实现 · 本地 xlsx 工作簿、单元格、区域和表格数据，不启动 Excel | [excel.rs · execute](../crates/engine/src/excel.rs) | 动作 · [excel.rs · engine_passes_sheet_handles_and_table_data_between_steps](../crates/engine/tests/excel.rs)<br>用例 · [excel.rs · mapped_rows_templates_and_copy_by_sheet](../crates/engine/tests/excel.rs)<br>用例 · [excel.rs · reads_shared_strings_cached_formulas_and_custom_names](../crates/engine/tests/excel.rs)<br>用例 · [excel.rs · selection_sparse_addresses_formulas_and_layout_roundtrip](../crates/engine/tests/excel.rs) |
 | `filesystemwatch` | 文件 | 有实现 · 等待一次变化 | [watch.rs · wait](../crates/engine/src/files/watch.rs) | 用例 · [files.rs · watch_waits_for_creation_and_times_out](../crates/engine/tests/files.rs) |
 | `flauiautomation` | 未登记 | 缺失 | — | — |
-| `gentempfilepath` | 系统 | 有实现 · 生成临时路径 | [system_steps.rs · temporary](../src/system_steps.rs) | 局部 · [system_steps.rs · local_paths_and_safe_defaults](../src/system_steps.rs)<br>拒绝 · [modules.rs · desktop_capabilities_require_a_host](../crates/engine/tests/modules.rs) |
+| `gentempfilepath` | 系统 | 有实现 · 生成临时路径 | [system_steps.rs · temporary](../src/system_steps.rs) | 动作 · [host_behavior.rs · temporary_names_are_unique_and_do_not_create_files](../src/host_behavior.rs)<br>局部 · [system_steps.rs · local_paths_and_safe_defaults](../src/system_steps.rs)<br>拒绝 · [modules.rs · desktop_capabilities_require_a_host](../crates/engine/tests/modules.rs) |
 | `getactiveprocessinfo` | 系统 | 有实现 · 前台窗口或进程信息 | [system_steps.rs · foreground](../src/system_steps.rs) | 目标 · [host_behavior.rs · own_process_information_binds_without_reading_the_foreground](../src/host_behavior.rs)<br>拒绝 · [modules.rs · desktop_capabilities_require_a_host](../crates/engine/tests/modules.rs) |
 | `getchromeurl` | 未登记 | 缺失 | — | — |
 | `getexplorerpath` | 输入 | 有实现 · 资源管理器选区和路径 | [devices.rs · explorer](../src/devices.rs) | — |
-| `getfolderpath` | 系统 | 有实现 · 常用已知目录 | [system_steps.rs · folder](../src/system_steps.rs) | 局部 · [system_steps.rs · local_paths_and_safe_defaults](../src/system_steps.rs)<br>拒绝 · [modules.rs · desktop_capabilities_require_a_host](../crates/engine/tests/modules.rs) |
+| `getfolderpath` | 系统 | 有实现 · 常用已知目录 | [system_steps.rs · folder](../src/system_steps.rs) | 动作 · [host_behavior.rs · windows_folder_and_invalid_folder_are_distinct](../src/host_behavior.rs)<br>局部 · [system_steps.rs · local_paths_and_safe_defaults](../src/system_steps.rs)<br>拒绝 · [modules.rs · desktop_capabilities_require_a_host](../crates/engine/tests/modules.rs) |
 | `httpserver` | 未登记 | 缺失 | — | — |
 | `imecontrol` | 窗口 | 有实现 · 前台输入法状态 | [windows.rs · ime](../src/win_actions/windows.rs) | — |
 | `imgtobase64` | 图像 | 有实现 · 图片和 Base64 双向转换 | [images.rs · execute](../crates/engine/src/images.rs) | 用例 · [images.rs · image_values_preserve_bytes_and_check_mime](../crates/engine/tests/images.rs) |

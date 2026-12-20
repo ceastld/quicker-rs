@@ -185,7 +185,7 @@ const unwrap = (v) => v?.varKey ?? v?.value ?? v;
 const title = (s) =>
   op(s) === "listoperations"
     ? { distinct: "列表去重", sortAsc: "列表升序", sortDesc: "列表降序", reverse: "反转列表" }[
-        unwrap(s.inputParams?.type)
+        unwrap(param(s.inputParams, "type"))
       ] || spec(s)[0]
     : spec(s)[0];
 const kinds = {

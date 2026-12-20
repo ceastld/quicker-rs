@@ -1,5 +1,23 @@
 //! 有界表达式语法。只编译动作正文中的表达式，变量值与外部输入始终作为数据。
+mod methods;
 use crate::{Error, Result, Value, value::*};
+const MAX_TEXT: usize = 8 * 1024 * 1024;
+const MAX_ITEMS: usize = 100_000;
+fn too_large() -> Error {
+    Error::new("LIMIT", "表达式结果过大")
+}
+#[derive(Debug)]
+pub(crate) enum Member {
+    Call {
+        optional: bool,
+        name: String,
+        args: Vec<Expr>,
+    },
+    Index {
+        optional: bool,
+        key: Expr,
+    },
+}
 
 #[derive(Debug)]
 pub enum Expr {
@@ -9,8 +27,8 @@ pub enum Expr {
     Unary(char, Box<Expr>),
     Binary(&'static str, Box<Expr>, Box<Expr>),
     When(Box<Expr>, Box<Expr>, Box<Expr>),
-    Call(Option<Box<Expr>>, String, Vec<Expr>),
-    Index(Box<Expr>, Box<Expr>),
+    Call(String, Vec<Expr>),
+    Chain(Box<Expr>, Vec<Member>),
 }
 type Read<'a> = dyn FnMut(&str) -> Result<Value> + 'a;
 
@@ -106,44 +124,66 @@ impl Expr {
                     n.eval(read)
                 }
             }
-            Self::Index(v, i) => {
-                let v = v.eval(read)?;
-                let i = i.eval(read)?;
-                let item = if let Some(k) = i.as_str() {
-                    v.get(k).cloned()
-                } else {
-                    let index = int(&i)? as usize;
-                    if let Some(s) = v.as_str() {
-                        s.chars().nth(index).map(|c| c.to_string().into())
-                    } else {
-                        v.get(index).cloned()
+            Self::Call(name, args) => methods::call(None, name, &arguments(args, read)?),
+            Self::Chain(base, members) => {
+                let mut current = base.eval(read)?;
+                // 空值短路覆盖本段访问链，包含参数和下标；括号外的访问另起一段。
+                for member in members {
+                    let optional = match member {
+                        Member::Call { optional, .. } | Member::Index { optional, .. } => *optional,
+                    };
+                    if current.is_null() {
+                        if optional {
+                            return Ok(Value::Null);
+                        }
+                        return Err(Error::step("不能访问空值的成员或索引"));
                     }
-                };
-                item.ok_or_else(|| Error::step("索引越界或键不存在"))
-            }
-            Self::Call(obj, name, args) => {
-                let obj = obj.as_ref().map(|o| o.eval(read)).transpose()?;
-                let args = args
-                    .iter()
-                    .map(|a| a.eval(read))
-                    .collect::<Result<Vec<_>>>()?;
-                call(obj, name, &args)
+                    current = match member {
+                        Member::Index { key, .. } => methods::index(&current, &key.eval(read)?)?,
+                        Member::Call { name, args, .. } => {
+                            methods::call(Some(current), name, &arguments(args, read)?)?
+                        }
+                    };
+                }
+                Ok(current)
             }
         }
     }
 }
 
+fn arguments(args: &[Expr], read: &mut Read) -> Result<Vec<Value>> {
+    let mut bytes = 0;
+    let mut values = Vec::with_capacity(args.len());
+    for arg in args {
+        let v = arg.eval(read)?;
+        bytes += size(&v);
+        if bytes > 64 * 1024 * 1024 {
+            return Err(too_large());
+        }
+        values.push(v)
+    }
+    Ok(values)
+}
+
+fn equal(a: &Value, b: &Value) -> bool {
+    if a.is_number() && b.is_number() {
+        a.as_f64() == b.as_f64()
+    } else {
+        a == b
+    }
+}
 fn binary(op: &str, a: Value, b: Value) -> Result<Value> {
     match op {
-        "+" if a.is_string() || b.is_string() => Ok((text(&a) + &text(&b)).into()),
-        "==" | "!=" => {
-            let eq = if a.is_number() && b.is_number() {
-                number(&a)? == number(&b)?
-            } else {
-                a == b
-            };
-            Ok((eq == (op == "==")).into())
+        "+" if a.is_string() || b.is_string() => {
+            let mut out = text(&a);
+            let suffix = text(&b);
+            if out.len().saturating_add(suffix.len()) > MAX_TEXT {
+                return Err(too_large());
+            }
+            out.push_str(&suffix);
+            Ok(out.into())
         }
+        "==" | "!=" => Ok((equal(&a, &b) == (op == "==")).into()),
         _ => {
             let (x, y) = (number(&a)?, number(&b)?);
             match op {
@@ -159,68 +199,6 @@ fn binary(op: &str, a: Value, b: Value) -> Result<Value> {
                 _ => Err(Error::step("不支持的运算符")),
             }
         }
-    }
-}
-
-fn call(obj: Option<Value>, name: &str, args: &[Value]) -> Result<Value> {
-    let unsupported = || Error::step(format!("不支持的表达式方法或参数 {name}"));
-    if let Some(obj) = obj {
-        if args.is_empty() && matches!(name, "length" | "count") {
-            return Ok(match &obj {
-                Value::Array(a) => a.len(),
-                Value::Object(o) => o.len(),
-                Value::String(s) => s.encode_utf16().count(),
-                _ => return Err(unsupported()),
-            }
-            .into());
-        }
-        let s = text(&obj);
-        return Ok(match (name, args) {
-            ("trim", []) => s.trim().into(),
-            ("trimstart", []) => s.trim_start().into(),
-            ("trimend", []) => s.trim_end().into(),
-            ("toupper", []) => s.to_uppercase().into(),
-            ("tolower", []) => s.to_lowercase().into(),
-            ("tostring", []) => s.into(),
-            ("contains", [v]) => s.contains(&text(v)).into(),
-            ("startswith", [v]) => s.starts_with(&text(v)).into(),
-            ("endswith", [v]) => s.ends_with(&text(v)).into(),
-            ("replace", [from, to]) => replace(&s, &text(from), &text(to))?.into(),
-            ("substring", [start]) | ("substring", [start, _]) => {
-                let i = int(start)? as usize;
-                let len = s.chars().count();
-                let n = if args.len() == 2 {
-                    int(&args[1])? as usize
-                } else {
-                    len.saturating_sub(i)
-                };
-                if i > len || n > len - i {
-                    return Err(Error::step("子串越界"));
-                }
-                s.chars().skip(i).take(n).collect::<String>().into()
-            }
-            _ => return Err(unsupported()),
-        });
-    }
-    match (name, args) {
-        ("int.parse", [v]) => Ok(int(v)?.into()),
-        ("double.parse", [v]) => numeric(number(v)?),
-        ("string.isnullorempty", [v]) => Ok(text(v).is_empty().into()),
-        ("string.isnullorwhitespace", [v]) => Ok(text(v).trim().is_empty().into()),
-        ("math.max", [a, b]) => numeric(number(a)?.max(number(b)?)),
-        ("math.min", [a, b]) => numeric(number(a)?.min(number(b)?)),
-        ("math.pow", [a, b]) => numeric(number(a)?.powf(number(b)?)),
-        ("math.abs", [a]) => numeric(number(a)?.abs()),
-        ("math.round", [a]) => numeric(number(a)?.round_ties_even()),
-        ("math.round", [a, b]) => {
-            let digits = int(b)?;
-            if !(0..=15).contains(&digits) {
-                return Err(unsupported());
-            }
-            let scale = 10_f64.powi(digits as i32);
-            numeric((number(a)? * scale).round_ties_even() / scale)
-        }
-        _ => Err(unsupported()),
     }
 }
 
@@ -246,6 +224,7 @@ impl<'a> Parser<'a> {
         }
     }
     fn word(&mut self) -> Result<&'a str> {
+        self.rest = self.rest.trim_start();
         let n = self
             .rest
             .bytes()
@@ -271,6 +250,35 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(args)
+    }
+    fn quoted(&mut self, quote: char) -> Result<Expr> {
+        let mut chars = self.rest[1..].chars();
+        let mut json = String::from("\"");
+        while let Some(c) = chars.next() {
+            match c {
+                c if c == quote => {
+                    json.push('"');
+                    self.rest = chars.as_str();
+                    return serde_json::from_str::<String>(&json)
+                        .map(|s| Expr::Const(s.into()))
+                        .map_err(|_| Error::invalid("字符串转义无效"));
+                }
+                '\\' => match chars.next() {
+                    Some('\'') => json.push('\''),
+                    Some('0') => json.push_str("\\u0000"),
+                    Some('a') => json.push_str("\\u0007"),
+                    Some('v') => json.push_str("\\u000b"),
+                    Some(c) => {
+                        json.push('\\');
+                        json.push(c)
+                    }
+                    None => break,
+                },
+                '"' => json.push_str("\\\""),
+                _ => json.push(c),
+            }
+        }
+        Err(Error::invalid("字符串缺少结束引号"))
     }
     fn primary(&mut self, depth: usize) -> Result<Expr> {
         self.rest = self.rest.trim_start();
@@ -313,10 +321,17 @@ impl<'a> Parser<'a> {
             }
             return Ok(Expr::Const(s.into()));
         }
-        if c.is_ascii_digit() {
+        if c.is_ascii_digit()
+            || (c == '.' && self.rest.as_bytes().get(1).is_some_and(u8::is_ascii_digit))
+        {
             let s = self.rest.as_bytes();
             let mut end = s.iter().take_while(|b| b.is_ascii_digit()).count();
-            if s.get(end) == Some(&b'.') && s.get(end + 1).is_some_and(u8::is_ascii_digit) {
+            if s.get(end) == Some(&b'.')
+                && (s.get(end + 1).is_none_or(|b| !b.is_ascii_alphabetic())
+                    || (matches!(s.get(end + 1), Some(b'e' | b'E'))
+                        && s.get(end + 2)
+                            .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-'))))
+            {
                 end += 1;
                 while s.get(end).is_some_and(u8::is_ascii_digit) {
                     end += 1;
@@ -331,29 +346,39 @@ impl<'a> Parser<'a> {
                     end += 1;
                 }
             }
-            let v = serde_json::from_str(&self.rest[..end])
-                .map_err(|_| Error::invalid("无效的数值"))?;
+            let raw = &self.rest[..end];
+            let value = raw
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .ok_or_else(|| Error::invalid("无效的数值"))?;
             self.rest = &self.rest[end..];
-            return Ok(Expr::Const(v));
+            return Ok(Expr::Const(
+                serde_json::from_str(raw).unwrap_or(numeric(value)?),
+            ));
         }
-        if c == '"' {
-            let mut it = serde_json::Deserializer::from_str(self.rest).into_iter::<Value>();
-            let v = it
-                .next()
-                .unwrap()
-                .map_err(|_| Error::invalid("无效的数字或字符串"))?;
-            self.rest = &self.rest[it.byte_offset()..];
-            return Ok(Expr::Const(v));
+        if matches!(c, '\'' | '"') {
+            return self.quoted(c);
         }
-        let word = self.word()?.to_ascii_lowercase();
+        let mut word = self.word()?.to_ascii_lowercase();
+        if word == "system" {
+            self.expect(".")?;
+            word = self.word()?.to_ascii_lowercase();
+        }
         Ok(match word.as_str() {
             "true" => Expr::Const(true.into()),
             "false" => Expr::Const(false.into()),
             "null" => Expr::Const(Value::Null),
-            "math" | "int" | "double" | "string" => {
+            "math" | "int" | "int32" | "double" | "string" | "convert" | "environment" => {
                 self.expect(".")?;
                 let method = format!("{}.{}", word, self.word()?.to_ascii_lowercase());
-                Expr::Call(None, method, self.args(depth)?)
+                match method.as_str() {
+                    "string.empty" => Expr::Const("".into()),
+                    "environment.newline" => Expr::Const("\r\n".into()),
+                    "math.pi" => Expr::Const(std::f64::consts::PI.into()),
+                    "math.e" => Expr::Const(std::f64::consts::E.into()),
+                    _ => Expr::Call(method, self.args(depth)?),
+                }
             }
             _ => return Err(Error::invalid("表达式仅支持已知函数和 {变量}")),
         })
@@ -364,26 +389,37 @@ impl<'a> Parser<'a> {
             return Err(Error::invalid("表达式过于复杂"));
         }
         let mut left = self.primary(depth)?;
+        let mut members = vec![];
         loop {
             self.nodes += 1;
             if self.nodes > 256 {
                 return Err(Error::invalid("表达式过于复杂"));
             }
-            if self.eat(".") {
+            let optional = self.eat("?.");
+            if optional || self.eat(".") {
                 let name = self.word()?.to_ascii_lowercase();
                 let args = if self.rest.trim_start().starts_with('(') {
                     self.args(depth)?
                 } else {
                     vec![]
                 };
-                left = Expr::Call(Some(Box::new(left)), name, args);
-            } else if self.eat("[") {
+                members.push(Member::Call {
+                    optional,
+                    name,
+                    args,
+                });
+            } else {
+                let optional = self.eat("?[");
+                if !optional && !self.eat("[") {
+                    break;
+                }
                 let key = self.expression(0, depth + 1)?;
                 self.expect("]")?;
-                left = Expr::Index(Box::new(left), Box::new(key));
-            } else {
-                break;
+                members.push(Member::Index { optional, key });
             }
+        }
+        if !members.is_empty() {
+            left = Expr::Chain(Box::new(left), members)
         }
         const OPS: [(&str, u8); 14] = [
             ("??", 1),

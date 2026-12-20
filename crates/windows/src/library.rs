@@ -2,11 +2,40 @@
 use crate::App;
 use quicker_windows::{
     bridge::View,
-    config::{Action, Kind, Store},
+    config::{Action, Kind, Page, Store},
     flow,
 };
 
 impl App {
+    pub(super) fn save_pages(
+        &mut self,
+        before: Vec<Page>,
+        after: Vec<Page>,
+    ) -> Result<View, String> {
+        let mut store = self.local_store()?;
+        if before != store.config.pages {
+            return Err("动作页已变化，请重新打开对应页面再编辑。".into());
+        }
+        Page::validate(&after)?;
+        // 离线账号的旧引用可以保留或删除，但不能向页面添加无法执行的新引用。
+        let existing: std::collections::HashSet<_> = before.iter().flat_map(|p| &p.keys).collect();
+        for key in after.iter().flat_map(|p| &p.keys) {
+            if key == crate::bindings::PANEL
+                || (!existing.contains(key)
+                    && self
+                        .catalog
+                        .get(key)
+                        .and_then(|c| c.plan.as_ref())
+                        .is_none())
+            {
+                return Err("包含失效的动作，请重新选择。".into());
+            }
+        }
+        store.replace_pages(after)?;
+        self.catalog.local = Some(store.config);
+        self.ui.status("动作页已保存");
+        Ok(View::PageSaved)
+    }
     fn local_store(&self) -> Result<Store, String> {
         let expected = self
             .catalog

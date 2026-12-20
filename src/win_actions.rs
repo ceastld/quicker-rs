@@ -58,7 +58,7 @@ pub(crate) fn execute_with(
     run.check()?;
     let out = match runner {
         "run" => launch::run(p, run)?,
-        "checkprocessexists" => process::exists(&param(p, "process", ""))?,
+        "checkprocessexists" => process::exists(&param(p, "process", ""), p)?,
         "activateprocessmainwindow" => process::activate(p, run)?,
         "waitwindow" => windows::wait(p, run)?,
         "windowoperations" => windows::operation(p, run)?,

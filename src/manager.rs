@@ -6,14 +6,16 @@ use crate::{
     send,
 };
 use gpui::{
-    Context, Div, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton, Window,
-    div, prelude::*, px, rgb,
+    Context, Div, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, Window,
+    WindowControlArea, div, prelude::*, px, rgb,
 };
 use quicker_windows::bridge::{Action, Binding, Entry, Snapshot, View};
 use std::collections::HashSet;
 
 mod local;
 mod model;
+mod pages;
+mod trigger;
 const INK: u32 = 0x192b39;
 const SUB: u32 = 0x637687;
 const ACCENT: u32 = 0x087f70;
@@ -88,6 +90,35 @@ fn choice(tab: usize, e: &Entry, bound: bool) -> bool {
         _ => true,
     }
 }
+fn caption_button(
+    id: &'static str,
+    glyph: &'static str,
+    area: WindowControlArea,
+) -> impl IntoElement {
+    row()
+        .id(id)
+        .w(px(34.))
+        .h(px(31.))
+        .justify_center()
+        .rounded(px(6.))
+        // 让点击在客户区完整结束，然后由系统队列处理窗口状态变化。
+        .on_click(move |_, window, _| {
+            use windows_sys::Win32::UI::WindowsAndMessaging::*;
+            let hwnd = crate::handle(window);
+            let command = match area {
+                WindowControlArea::Min => SC_MINIMIZE,
+                WindowControlArea::Max if window.is_maximized() => SC_RESTORE,
+                WindowControlArea::Max => SC_MAXIMIZE,
+                WindowControlArea::Close => SC_CLOSE,
+                _ => return,
+            };
+            unsafe {
+                PostMessageW(hwnd, WM_SYSCOMMAND, command as usize, 0);
+            }
+        })
+        .hover(move |s| s.bg(rgb(if id == "close" { 0xffe2df } else { 0xe8eef2 })))
+        .child(icon(glyph, 16., SUB))
+}
 fn press(
     id: &'static str,
     glyph: &'static str,
@@ -113,6 +144,8 @@ fn set(field: &Entity<Field>, s: &str, cx: &mut Context<Manager>) {
     field.update(cx, |v, cx| v.set(s, cx))
 }
 pub struct Manager {
+    pages: Option<pages::Editor>,
+    terms: Vec<String>,
     draft: Option<local::Draft>,
     profile: std::path::PathBuf,
     model: Option<Entity<model::Editor>>,
@@ -120,7 +153,7 @@ pub struct Manager {
     tab: usize,
     key: String,
     edit: Option<Binding>,
-    pending: Option<Binding>,
+    pending: Option<trigger::Change>,
     focus: FocusHandle,
     search: Entity<Field>,
     trigger: Entity<Field>,
@@ -145,6 +178,8 @@ impl Manager {
         .detach();
         Self {
             profile,
+            pages: None,
+            terms: vec![],
             model: None,
             draft: None,
             data: None,
@@ -177,10 +212,8 @@ impl Manager {
                 *n += choice(t, e, has) as usize
             }
             if choice(self.tab, e, has)
-                && (q.is_empty()
-                    || format!("{} {} {} {}", label(e), e.title, e.detail, e.key)
-                        .to_lowercase()
-                        .contains(&q))
+                && q.split_whitespace()
+                    .all(|term| self.terms[i].contains(term))
             {
                 self.indices.push(i)
             }
@@ -249,7 +282,29 @@ impl Manager {
         let status = d.status.clone();
         let selected = d.selected.clone();
         let first = self.data.is_none();
+        if first {
+            self.watch_bindings(window, cx);
+        }
+        if matches!(view, View::Manage | View::Error) {
+            self.pending = None;
+        }
+        self.terms = d
+            .entries
+            .iter()
+            .map(|e| {
+                format!(
+                    "{} {} {} {} {}",
+                    label(e),
+                    e.title,
+                    e.detail,
+                    e.key,
+                    crate::quick::phonetic(&e.title)
+                )
+                .to_lowercase()
+            })
+            .collect();
         self.data = Some(d);
+        self.pages_updated(cx);
         if matches!(view, View::Imported | View::LocalSaved) {
             self.tab(2, cx);
             self.select(selected, 0, cx);
@@ -274,20 +329,7 @@ impl Manager {
             self.page = i / PAGE;
         }
         if view == View::Saved {
-            let key = self.key.clone();
-            let i = self
-                .data
-                .as_ref()
-                .and_then(|d| {
-                    d.bindings
-                        .iter()
-                        .filter(|b| b.target == key)
-                        .position(|b| Some(b) == self.pending.as_ref())
-                })
-                .unwrap_or_default();
-            self.select(key, i, cx);
-            self.pending = None;
-            self.notice = Some(("已保存更改".into(), false))
+            self.binding_saved(cx);
         } else if view == View::Error || (first && self.data.as_ref().is_some_and(|s| s.paused)) {
             self.notice = Some((status, true))
         } else if view == View::Refresh
@@ -298,61 +340,22 @@ impl Manager {
         }
         cx.notify()
     }
-    fn save(&mut self, cx: &mut Context<Self>) {
-        let Some(data) = &self.data else { return };
-        if !data
-            .entries
-            .iter()
-            .any(|e| e.key == self.key && e.available)
-        {
-            return;
-        }
-        let value = Binding {
-            target: self.key.clone(),
-            trigger: self.trigger.read(cx).text().trim().into(),
-            app: self.process.read(cx).text().trim().into(),
-            param: self.param.read(cx).text(),
-        };
-        if value.trigger.is_empty() {
-            self.notice = Some(("请先填写快捷键或鼠标组合".into(), true));
-            cx.notify();
-            return;
-        }
-        self.pending = Some(value.clone());
-        send(data.epoch, Action::Save(self.edit.clone(), value));
-    }
-    fn record(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.recording {
-            return;
-        }
-        if !self.focus.is_focused(window) {
-            self.recording = false;
-            cx.notify();
-            return;
-        }
-        let k = &ev.keystroke;
-        if !ev.is_held {
-            if k.key == "escape" {
-                self.recording = false;
-            } else if let Some(t) = chord(
-                &k.key,
-                k.modifiers.control,
-                k.modifiers.shift,
-                k.modifiers.alt,
-                k.modifiers.platform,
-            ) {
-                set(&self.trigger, &t, cx);
-                self.recording = false;
-                self.notice = None;
-            } else {
-                self.notice = Some(("请按带修饰键的组合，例如 Ctrl+Shift+K".into(), true));
-            }
-            cx.notify();
-        }
-        window.prevent_default();
-        cx.stop_propagation()
-    }
     fn key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pages.is_some() {
+            match ev.keystroke.key.as_str() {
+                "escape" => {
+                    self.dismiss(cx);
+                    window.focus(&self.focus);
+                }
+                "s" if ev.keystroke.modifiers.control => self.save_pages(cx),
+                "n" if ev.keystroke.modifiers.control => self.add_page(window, cx),
+                "f" if ev.keystroke.modifiers.control => {
+                    window.focus(&self.pages.as_ref().unwrap().search.focus_handle(cx))
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.draft.is_some() {
             match ev.keystroke.key.as_str() {
                 "escape" => {
@@ -385,7 +388,7 @@ impl Manager {
             "escape" => send(d.epoch, Action::Hide),
             "n" if ev.keystroke.modifiers.control => self.begin_draft(None, window, cx),
             "f" if ev.keystroke.modifiers.control => window.focus(&self.search.focus_handle(cx)),
-            "s" if ev.keystroke.modifiers.control => self.save(cx),
+            "s" if ev.keystroke.modifiers.control && !ev.is_held => self.save(cx),
             _ => {}
         }
     }
@@ -395,7 +398,7 @@ impl Manager {
             .h(px(78.))
             .gap(px(10.))
             .px(px(9.))
-            .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
+            .window_control_area(WindowControlArea::Drag)
             .child(
                 row()
                     .size(px(32.))
@@ -422,7 +425,7 @@ impl Manager {
             .child(brand)
             .child(muted("动作库").ml(px(12.)).mt(px(9.)).mb(px(11.)));
         for (i, &(name, title)) in TABS.iter().enumerate() {
-            let active = self.model.is_none() && self.tab == i;
+            let active = self.pages.is_none() && self.model.is_none() && self.tab == i;
             let fg = if active { ACCENT } else { 0x465c6d };
             s = s.child(
                 row()
@@ -459,6 +462,32 @@ impl Manager {
         )
         .child(
             row()
+                .id("manage-pages")
+                .gap(px(10.))
+                .px(px(12.))
+                .h(px(40.))
+                .rounded(px(8.))
+                .text_color(rgb(0x465c6d))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(0xeaf0f4)))
+                .when(self.pages.is_some(), |s| {
+                    s.bg(rgb(TINT)).text_color(rgb(ACCENT))
+                })
+                .child(icon(
+                    "stack",
+                    17.,
+                    if self.pages.is_some() {
+                        ACCENT
+                    } else {
+                        0x465c6d
+                    },
+                ))
+                .child(div().flex_1().child("动作页"))
+                .child(muted(d.pages.len().to_string()))
+                .on_click(cx.listener(|s, _, w, cx| s.open_pages(w, cx))),
+        )
+        .child(
+            row()
                 .id("studio")
                 .gap(px(10.))
                 .px(px(12.))
@@ -489,6 +518,7 @@ impl Manager {
                 .child("模型设置")
                 .on_click(cx.listener(|s, _, w, cx| {
                     if s.model.is_none() {
+                        s.pages = None;
                         s.draft = None;
                         s.recording = false;
                         s.model = Some(cx.new(|cx| model::Editor::new(s.profile.clone(), cx)));
@@ -545,6 +575,7 @@ impl Manager {
     }
 
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.pages = None;
         self.model = None;
         self.recording = false;
         cx.notify();
@@ -847,7 +878,7 @@ impl Manager {
                                 })
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     if confirming {
-                                        send(epoch, Action::Remove(b.clone()));
+                                        s.remove_binding(b.clone(), cx);
                                         s.remove = false;
                                     } else {
                                         s.select(key.clone(), i, cx);
@@ -916,70 +947,7 @@ impl Manager {
             form = form.child(chips);
         }
         form = form
-            .child(
-                row()
-                    .gap(px(8.))
-                    .child(div().min_w(px(0.)).flex_1().child(self.trigger.clone()))
-                    .child(
-                        row()
-                            .id("record")
-                            .h(px(38.))
-                            .gap(px(5.))
-                            .px(px(10.))
-                            .border_1()
-                            .border_color(rgb(if self.recording { ACCENT } else { LINE }))
-                            .rounded(px(8.))
-                            .cursor_pointer()
-                            .text_size(px(13.))
-                            .text_color(rgb(ACCENT))
-                            .hover(|s| s.bg(rgb(TINT)))
-                            .child(icon("keyboard", 16., ACCENT))
-                            .child(if self.recording { "取消" } else { "录入" })
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                s.recording = !s.recording;
-                                s.notice = None;
-                                s.remove = false;
-                                w.focus(&s.focus);
-                                cx.notify()
-                            })),
-                    ),
-            )
-            .child(
-                muted(if self.recording {
-                    "按下新组合键，Esc 取消"
-                } else {
-                    "支持快捷键、鼠标组合或手势"
-                })
-                .mt(px(7.))
-                .mb(px(10.)),
-            );
-        let mut samples = row().gap(px(6.)).flex_wrap().mb(px(20.));
-        for (i, name) in ["Ctrl+Alt+K", "Shift+X1", "Right:DL"]
-            .into_iter()
-            .enumerate()
-        {
-            samples = samples.child(
-                row()
-                    .id(("sample", i))
-                    .rounded(px(6.))
-                    .text_size(px(12.))
-                    .bg(rgb(WASH))
-                    .px(px(8.))
-                    .py(px(5.))
-                    .cursor_pointer()
-                    .text_color(rgb(SUB))
-                    .hover(|s| s.bg(rgb(TINT)).text_color(rgb(ACCENT)))
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        set(&s.trigger, name, cx);
-                        w.focus(&s.trigger.focus_handle(cx));
-                        s.remove = false;
-                        cx.notify()
-                    }))
-                    .child(name),
-            );
-        }
-        form = form
-            .child(samples)
+            .child(self.trigger_editor(cx))
             .child(
                 div()
                     .text_size(px(13.))
@@ -1031,8 +999,12 @@ impl Manager {
                     .child(icon("trash", 15., if self.remove { 0xb14747 } else { SUB }))
                     .when(self.remove, |s| s.child("确认移除"))
                     .on_click(cx.listener(move |s, _, _, cx| {
+                        if s.pending.is_some() {
+                            return;
+                        }
+                        s.recording = false;
                         if s.remove {
-                            send(epoch, Action::Remove(b.clone()));
+                            s.remove_binding(b.clone(), cx);
                         }
                         s.remove = !s.remove;
                         cx.notify()
@@ -1053,17 +1025,27 @@ impl Manager {
                     .justify_center()
                     .flex_1()
                     .child(icon(
-                        if self.remove { "close" } else { "check" },
+                        if self.remove || self.recording {
+                            "close"
+                        } else {
+                            "check"
+                        },
                         16.,
                         WHITE,
                     ))
                     .child(if self.remove {
                         "取消"
+                    } else if self.recording {
+                        "取消录入"
+                    } else if self.pending.is_some() {
+                        "保存中…"
                     } else {
                         "保存绑定"
                     })
                     .on_click(cx.listener(|s, _, _, cx| {
-                        if s.remove {
+                        if s.recording {
+                            s.cancel_record(cx)
+                        } else if s.remove {
                             s.remove = false;
                             cx.notify()
                         } else {
@@ -1075,16 +1057,15 @@ impl Manager {
     }
 }
 impl Render for Manager {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = row()
             .size_full()
             .bg(rgb(WHITE))
             .font_family("Microsoft YaHei UI")
             .text_color(rgb(INK))
             .text_size(px(14.))
-            .border_1()
-            .border_color(rgb(0xcbd7df))
             .track_focus(&self.focus)
+            .capture_any_mouse_down(cx.listener(Self::record_mouse))
             .capture_key_down(cx.listener(Self::record))
             .on_key_down(cx.listener(Self::key_down));
         let Some(d) = &self.data else { return root };
@@ -1108,12 +1089,14 @@ impl Render for Manager {
                     .flex_1()
                     .h_full()
                     .gap(px(14.))
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
+                    .window_control_area(WindowControlArea::Drag)
                     .child(
                         div()
                             .text_size(px(20.))
                             .font_weight(FontWeight::BOLD)
-                            .child(if self.model.is_some() {
+                            .child(if self.pages.is_some() {
+                                "动作页"
+                            } else if self.model.is_some() {
                                 "模型设置"
                             } else {
                                 TABS[self.tab].1
@@ -1162,7 +1145,31 @@ impl Render for Manager {
                 Action::Pause,
             ))
             .child(div().h(px(18.)).w(px(1.)).bg(rgb(LINE)))
-            .child(press("close", "close", "", ep, Action::Hide));
+            .child(
+                row()
+                    .gap(px(2.))
+                    .child(caption_button("minimize", "minus", WindowControlArea::Min))
+                    .child(caption_button(
+                        "maximize",
+                        if window.is_maximized() {
+                            "restore"
+                        } else {
+                            "maximize"
+                        },
+                        WindowControlArea::Max,
+                    ))
+                    .child(caption_button("close", "close", WindowControlArea::Close)),
+            );
+        if let Some(editor) = &self.pages {
+            return root.child(self.sidebar(d, cx)).child(
+                col()
+                    .flex_1()
+                    .h_full()
+                    .min_w(px(0.))
+                    .child(bar)
+                    .child(self.pages_view(editor, d, cx)),
+            );
+        }
         if let Some(editor) = &self.model {
             return root.child(self.sidebar(d, cx)).child(
                 col()
@@ -1182,42 +1189,5 @@ impl Render for Manager {
                     .child(self.inspector(d, cx)),
             ),
         )
-    }
-}
-fn chord(key: &str, ctrl: bool, shift: bool, alt: bool, win: bool) -> Option<String> {
-    let mut v = String::new();
-    for (on, prefix) in [
-        (ctrl, "Ctrl+"),
-        (alt, "Alt+"),
-        (shift, "Shift+"),
-        (win, "Win+"),
-    ] {
-        if on {
-            v.push_str(prefix)
-        }
-    }
-    if v.is_empty() || !key.is_ascii() || key.is_empty() {
-        return None;
-    }
-    v.push_str(&key[..1].to_ascii_uppercase());
-    v.push_str(&key[1..]);
-    quicker_windows::keys::parse(&v).ok().map(|_| v)
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn records_parseable_chords() {
-        assert_eq!(
-            chord("k", true, true, false, false).as_deref(),
-            Some("Ctrl+Shift+K")
-        );
-        assert_eq!(
-            chord("f22", true, false, true, false).as_deref(),
-            Some("Ctrl+Alt+F22")
-        );
-        assert!(chord("x", false, false, false, false).is_none());
-        assert!(chord("control", false, false, false, false).is_none());
-        assert!(chord("字", true, false, false, false).is_none());
     }
 }

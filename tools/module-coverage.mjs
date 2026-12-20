@@ -332,6 +332,10 @@ proof('src/host_behavior.rs',`
 隐藏 screencapture background_capture_contains_only_synthetic_window_pixels
 目标 getwindowtitle window_card_example_renders_an_owned_hidden_target
 目标 getactiveprocessinfo own_process_information_binds_without_reading_the_foreground
+动作 checkprocessexists process_query_binds_own_pid_and_clears_missing_result
+动作 gentempfilepath temporary_names_are_unique_and_do_not_create_files
+动作 getfolderpath windows_folder_and_invalid_folder_are_distinct
+动作 getsysinfo uptime_is_bounded_by_system_ticks
 拦截 showtext window_card_example_renders_an_owned_hidden_target
 `);
 proof(tests+'native.rs',`

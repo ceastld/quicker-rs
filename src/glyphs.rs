@@ -22,6 +22,10 @@ macro_rules! glyphs {
 }
 
 glyphs! {
+    "maximize" => r#"<rect x="4.5" y="4.5" width="15" height="15" rx="1.8"/>"#,
+    "restore" => r#"<path d="M8 7V4h12v12h-3"/><rect x="4" y="8" width="12" height="12" rx="1.4"/>"#,
+    "up" => r#"<path d="M5 15.5L12 8.5L19 15.5"/>"#,
+    "down" => r#"<path d="M5 8.5L12 15.5L19 8.5"/>"#,
     // 保留应用标记的开口圆弧、斜尾和闪电，使用背景色承载底板。
     "logo" => r#"<path d="M20.4 10.5A8.9 8.9 0 1 0 16 19l4.4 3"/><path stroke="none" fill="black" d="M13.8 4.2 6.5 13h4.7l-1.4 5.7 7.2-8.8h-4.6z"/>"#,
     "grid" => r#"<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>"#,

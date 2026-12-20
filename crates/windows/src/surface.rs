@@ -1,7 +1,7 @@
 //! GPUI 的生存期从第一次显示开始。只有子进程继承的匿名管道可以发来编辑命令。
 use super::{App, Done, Plan, Target, post, ui::*};
 use quicker_windows::{
-    bridge::{Action, Command, Entry, Snapshot, View},
+    bridge::{Action, Command, Entry, Section, Snapshot, View},
     config::Kind,
 };
 use std::{
@@ -26,6 +26,8 @@ pub(super) struct Surface {
     target: Option<Target>,
     panel_keys: HashSet<String>,
     pending_panel: Option<Target>,
+    pub(super) running_key: Option<String>,
+    recent: Vec<String>,
 }
 fn launch(app: &App) -> Result<Client, String> {
     let path = env::current_exe()
@@ -82,6 +84,15 @@ impl App {
             .in_flight
             .take()
             .is_none_or(|token| token.load(std::sync::atomic::Ordering::Relaxed));
+        if let Some(key) = self.surface.running_key.take()
+            && success
+            && !cancelled
+        {
+            let recent = &mut self.surface.recent;
+            recent.retain(|k| k != &key);
+            recent.insert(0, key);
+            recent.truncate(12);
+        }
         if let Some(target) = self.surface.pending_panel.take()
             && success
             && !cancelled
@@ -150,7 +161,12 @@ impl App {
             entries.push(Entry {
                 key: key.to_owned(),
                 title: c.title.clone(),
-                detail: c.detail.clone(),
+                // 账号目录的 detail 汇总了所有场景。快捷面板只检索当前应用的分组。
+                detail: if panel && key.starts_with("next:") {
+                    String::new()
+                } else {
+                    c.detail.clone()
+                },
                 kind: kind.into(),
                 available: c.plan.is_some(),
             });
@@ -159,6 +175,28 @@ impl App {
             if let Some(s) = &self.state {
                 for i in s.library.current(app) {
                     add(&format!("next:{}", s.library.actions[i].key));
+                }
+                // 没有放到 Next 场景的动作可由用户显式固定或放到本地页。
+                // 已属于其他场景的项不能通过全局页面或最近使用记录被自动带入。
+                if let Some(cfg) = &self.catalog.local {
+                    let requested: HashSet<_> = cfg
+                        .pinned
+                        .iter()
+                        .chain(
+                            cfg.pages
+                                .iter()
+                                .filter(|p| p.applies(app))
+                                .flat_map(|p| &p.keys),
+                        )
+                        .collect();
+                    if !requested.is_empty() {
+                        for remote in s.library.actions.iter().filter(|a| a.context.is_empty()) {
+                            let key = format!("next:{}", remote.key);
+                            if requested.contains(&key) {
+                                add(&key);
+                            }
+                        }
+                    }
                 }
             }
             let mut bound = HashSet::new();
@@ -205,6 +243,49 @@ impl App {
         }
         entries
     }
+    fn sections(&self, app: &str, entries: &[Entry]) -> Vec<Section> {
+        let allowed: HashSet<_> = entries.iter().map(|e| e.key.as_str()).collect();
+        let mut sections = vec![];
+        if let Some(cfg) = &self.catalog.local {
+            for scoped in [true, false] {
+                for p in cfg
+                    .pages
+                    .iter()
+                    .filter(|p| p.app.is_empty() != scoped && p.applies(app))
+                {
+                    sections.push(Section {
+                        id: format!("page:{}:{}", p.app.to_ascii_lowercase(), p.name),
+                        name: p.name.clone(),
+                        color: Some(if scoped { 0x366acb } else { 0x087f70 }),
+                        keys: p.keys.clone(),
+                    })
+                }
+            }
+            sections.push(Section {
+                id: "pinned".into(),
+                name: "已固定".into(),
+                color: Some(0xe2a247),
+                keys: cfg.pinned.clone(),
+            });
+        }
+        sections.push(Section {
+            id: "recent".into(),
+            name: "最近".into(),
+            color: Some(0x9067cb),
+            keys: self.surface.recent.clone(),
+        });
+        if let Some(state) = &self.state {
+            sections.extend(state.library.sections(app));
+        }
+        for section in &mut sections {
+            let mut seen = HashSet::new();
+            section
+                .keys
+                .retain(|k| allowed.contains(k.as_str()) && seen.insert(k.clone()));
+        }
+        sections.retain(|s| !s.keys.is_empty());
+        sections
+    }
     fn snapshot(&self, view: View) -> Snapshot {
         let app = self
             .surface
@@ -235,6 +316,20 @@ impl App {
             .map(|i| self.catalog.list[i].key.clone())
             .unwrap_or_default();
         Snapshot {
+            sections: if view == View::Panel {
+                self.sections(&app, &entries)
+            } else {
+                vec![]
+            },
+            pages: if view == View::Panel {
+                vec![]
+            } else {
+                self.catalog
+                    .local
+                    .as_ref()
+                    .map(|c| c.pages.clone())
+                    .unwrap_or_default()
+            },
             local: if view == View::Panel {
                 Default::default()
             } else {
@@ -339,7 +434,7 @@ impl App {
                 let c = self.catalog.get(&key).ok_or("动作已变化，请重新选择")?;
                 let plan = c.plan.clone().ok_or("该动作暂不支持")?;
                 target.restore();
-                self.start_action(plan, c.title.clone(), String::new(), target);
+                self.start_action(plan, key, c.title.clone(), String::new(), target);
                 return Ok(());
             }
             _ if self.is_picking() => return Err("请先打开管理页".into()),
@@ -354,6 +449,7 @@ impl App {
             Action::Pin(key, on) => {
                 self.pin(&key, on)?;
             }
+            Action::Pages(before, after) => result = self.save_pages(before, after)?,
             Action::Save(original, value) => {
                 let mut cfg = self.cfg.clone();
                 let choice = self.catalog.get(&value.target).ok_or("请先选择动作")?;
@@ -567,6 +663,93 @@ mod tests {
     }
 
     #[test]
+    fn custom_pages_and_recents_are_scoped_and_never_authorize_unknown_targets() {
+        use quicker_windows::config::Page;
+        fixture(|app, rx, root| {
+            app.open_ui(View::Manage).unwrap();
+            let original = rx.try_recv().unwrap();
+            let key = original.local.keys().next().unwrap().clone();
+            let before = original.pages;
+            let user = Page {
+                name: "工作".into(),
+                app: "word.exe".into(),
+                keys: vec![key.clone(), DEMO.into()],
+            };
+            let common = Page {
+                name: "工作".into(),
+                app: String::new(),
+                keys: vec![DEMO.into()],
+            };
+            let pages = vec![common.clone(), user.clone()];
+            send(
+                app,
+                original.epoch,
+                Action::Pages(before.clone(), pages.clone()),
+            )
+            .unwrap();
+            let saved = rx.try_recv().unwrap();
+            assert_eq!(saved.view, View::PageSaved);
+            assert_eq!(saved.pages, pages);
+            assert!(send(app, original.epoch, Action::Pages(before, vec![])).is_err());
+            let update = |p: Page| Action::Pages(pages.clone(), vec![p]);
+            assert!(
+                send(
+                    app,
+                    original.epoch,
+                    update(Page {
+                        keys: vec!["next:missing:secret".into()],
+                        ..common.clone()
+                    })
+                )
+                .is_err()
+            );
+            assert!(
+                send(
+                    app,
+                    original.epoch,
+                    update(Page {
+                        keys: vec![crate::bindings::PANEL.into()],
+                        ..common.clone()
+                    })
+                )
+                .is_err()
+            );
+            assert!(
+                send(
+                    app,
+                    original.epoch,
+                    Action::Pages(pages.clone(), vec![common.clone(), common.clone()])
+                )
+                .is_err()
+            );
+            let read = quicker_windows::config::Config::parse(
+                &fs::read_to_string(root.join("actions.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(read.pages, pages);
+            for (successful, cancelled) in
+                [(false, false), (true, true), (true, false), (true, false)]
+            {
+                app.surface.running_key = Some(key.clone());
+                app.in_flight = Some(Arc::new(AtomicBool::new(cancelled)));
+                app.finish_action(successful);
+                assert_eq!(
+                    app.surface.recent.len(),
+                    usize::from(successful && !cancelled)
+                );
+            }
+            let entries = app.entries(true, "Word.EXE");
+            let word = app.sections("Word.EXE", &entries);
+            assert_eq!(word[0].keys, user.keys);
+            assert_eq!(word[1].keys, common.keys);
+            assert_eq!(word[2].keys, [key]);
+            assert_ne!(word[0].id, word[1].id);
+            let other = app.sections("edit.exe", &app.entries(true, "edit.exe"));
+            assert_eq!(other[0].id, word[1].id);
+            assert!(other.iter().all(|s| s.id != word[0].id));
+        });
+    }
+    #[test]
     fn panel_applies_next_scenes_and_local_app_restrictions() {
         fixture(|app, _, root| {
             let file = root.join("word.json");
@@ -613,11 +796,30 @@ mod tests {
             let other = keys(true, "editor.exe");
             assert!(!other.contains("next:demo:word") && other.contains("next:demo:common"));
             assert!(!other.contains(&scoped) && other.contains(&editor));
+            let recent = vec!["next:demo:word".to_owned(), scoped.clone()];
             let manager = keys(false, "");
             assert!(
                 manager.contains("next:demo:word")
                     && manager.contains(&scoped)
                     && manager.contains(&editor)
+            );
+            app.surface.recent = recent.clone();
+            app.catalog.local.as_mut().unwrap().pinned = recent.clone();
+            app.catalog.local.as_mut().unwrap().pages = vec![quicker_windows::config::Page {
+                name: "文档".into(),
+                app: String::new(),
+                keys: recent.clone(),
+            }];
+            let other = app.entries(true, "editor.exe");
+            assert!(!other.iter().any(|e| recent.contains(&e.key)));
+            assert!(
+                app.sections("editor.exe", &other)
+                    .iter()
+                    .all(|s| s.keys.iter().all(|k| !recent.contains(k)))
+            );
+            assert_eq!(
+                app.sections("word.exe", &app.entries(true, "word.exe"))[0].keys,
+                recent
             );
         });
     }

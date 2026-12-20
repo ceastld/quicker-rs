@@ -34,6 +34,26 @@ fn old_wrappers_and_literal_inputs() {
 }
 
 #[test]
+fn next_short_keys_and_mixed_case_variable_bindings() {
+    let e = engine(
+        json!({"Variables":[{"Name":"原文","Default":"next"},{"Key":"结果","IsOutput":true}],
+        "Steps":[{"Key":"sys:assign","Inputs":{"input.var":"原文"},"Outputs":{"Output.Var":"结果"}}]}),
+    );
+    assert!(
+        Program::compile(
+            r#"{"steps":[{"key":"assign","outputs":{"output.var":"x","output":"y"}}]}"#
+        )
+        .is_err()
+    );
+    assert_eq!(run(&e).unwrap().outputs["结果"], "next");
+    let e = engine(
+        json!({"Variables":[{"Key":"a","Name":"b","DefaultValue":"首选值","Default":"次选值","IsOutput":true}],
+        "Steps":[{"StepRunnerKey":"sys:comment","Key":"sys:unknown"}]}),
+    );
+    assert_eq!(run(&e).unwrap().outputs["a"], "首选值");
+}
+
+#[test]
 fn reusable_regex_and_events() {
     let mut e = Engine::new();
     e.register(

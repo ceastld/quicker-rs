@@ -1,8 +1,6 @@
 use crate::gestures::{Gesture, Options, Origin, Tracker};
-use quicker_windows::{
-    desktop::Target,
-    keys::{self, Chord},
-};
+pub use quicker_windows::trigger::{Mouse, Trigger};
+use quicker_windows::{desktop::Target, keys::Chord};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -115,57 +113,6 @@ impl Config {
         self.bindings
             .iter()
             .position(|b| b.app.eq_ignore_ascii_case(app) && Trigger::parse(&b.trigger) == Ok(key))
-    }
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
-pub enum Mouse {
-    Right,
-    Middle,
-    X1,
-    X2,
-    WheelUp,
-    WheelDown,
-}
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
-pub enum Trigger {
-    Keyboard(Chord),
-    Mouse(Mouse, u32),
-    Gesture(Mouse, u32, Gesture),
-}
-impl Trigger {
-    pub fn parse(v: &str) -> Result<Self, String> {
-        let (v, gesture) = match v.split_once(':') {
-            Some((v, code)) => (v, Some(Gesture::parse(code)?)),
-            None => (v, None),
-        };
-        let (prefix, k) = v.rsplit_once('+').unwrap_or(("", v));
-        let m = match k.trim().to_ascii_lowercase().as_str() {
-            "rbutton" => Mouse::Right,
-            "right" if gesture.is_some() => Mouse::Right,
-            "middle" => Mouse::Middle,
-            "x1" => Mouse::X1,
-            "x2" => Mouse::X2,
-            "wheelup" if gesture.is_none() => Mouse::WheelUp,
-            "wheeldown" if gesture.is_none() => Mouse::WheelDown,
-            _ if gesture.is_some() => return Err("手势按键只支持 Right、Middle、X1、X2".into()),
-            _ => {
-                let chord = keys::parse(v)?;
-                if chord.modifiers == 0 {
-                    return Err("全局快捷键至少需要一个修饰键".into());
-                }
-                return Ok(Self::Keyboard(chord));
-            }
-        };
-        let mods = if !v.contains('+') {
-            0
-        } else {
-            keys::parse(&format!("{prefix}+A"))?.modifiers
-        };
-        Ok(match gesture {
-            Some(g) => Self::Gesture(m, mods, g),
-            None => Self::Mouse(m, mods),
-        })
     }
 }
 

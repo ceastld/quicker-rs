@@ -6,8 +6,23 @@ import { pathToFileURL } from "node:url";
 if (!process.argv[2]) throw new Error("请传入 quicker-next 源码目录");
 const fixture = name => import(pathToFileURL(resolve(process.argv[2], "fixtures", name)));
 const { mockWorkspace } = await fixture("workspace.mjs");
-const { flowContent, flowId } = await fixture("quicker.mjs");
+const { flowContent, flowId, actionId, pageId } = await fixture("quicker.mjs");
 const workspace = await mockWorkspace(5098);
+// 经由实际 Next /api/scenes 投影验证旧动作页、托管分组和共享成员。
+workspace.rows.set(pageId, {
+  ItemId: pageId, ItemType: 11, BaseRevision: 3, ServerTimestamp: 94, ReferencedItems: "[]",
+  ItemMetadata: JSON.stringify({title:"通用动作页"}),
+  ItemData: JSON.stringify({ExeFile:"common",ActionArrangeType:0,ActionRecords:[flowId,null,actionId,null]})
+});
+const panelId = "a66ea0d4-420e-4768-8eda-680fe72ad128";
+const groupId = "2ebc04d1-19ab-4296-b0ae-1a48d7a949a1";
+workspace.rows.set(panelId, {
+  ItemId:panelId, ItemType:14, BaseRevision:6, ServerTimestamp:94, ReferencedItems:"[]",
+  ItemMetadata:JSON.stringify({logicalId:"panel:chrome.exe"}),
+  ItemData:JSON.stringify({schemaVersion:2,sceneExe:"chrome.exe",
+    groupDefinitions:[{id:groupId,name:"浏览器工具",markerColor:"#16a486"}],
+    entries:[{actionId:flowId,groupId,isPinned:true}]})
+});
 workspace.rows.set(flowId, {
   ItemId: flowId,
   ItemType: 1,

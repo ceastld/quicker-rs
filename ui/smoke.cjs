@@ -8,7 +8,7 @@ const { execFileSync } = require("node:child_process");
 
 async function verify() {
   const root = path.resolve(__dirname, "..");
-  const dir = path.join(root, "output", "playwright");
+  const dir = process.env.QK_STUDIO_TEST_DIR || path.join(root, "output", "playwright");
   fs.mkdirSync(dir, { recursive: true });
   const browser = await chromium.launch({ channel: "chrome" });
   try {
@@ -21,7 +21,8 @@ async function verify() {
     page.setDefaultTimeout(5000);
     const button = (name) => page.getByRole("button", { name, exact: typeof name === "string" });
     const capture = (name) => page.screenshot({ path: path.join(dir, name + ".png") });
-    const file = pathToFileURL(path.join(root, "dist", "Quicker-Studio.html")).href;
+    const dist = process.env.QK_STUDIO_TEST_DIR || path.join(root, "dist");
+    const file = pathToFileURL(path.join(dist, "Quicker-Studio.html")).href;
     await page.goto(file);
     await button("动作设计器").waitFor();
     await capture("designer");
@@ -252,6 +253,7 @@ async function verify() {
     await page.locator(".node").filter({ hasText: "PDF 处理" }).click();
     assert.equal(await inputField("pages").inputValue(), "1,3-5");
     console.log("AI、XLSX、PDF、音频、选择工具与脚本表单编辑、导出及重新导入通过");
+    await verifyCompatibility({ page, dir, exe, inputField, outputField, button });
 
     await button("恢复示例").click();
     await button("动作执行器").click();
@@ -272,6 +274,112 @@ async function verify() {
   } finally {
     await browser.close();
   }
+}
+async function verifyCompatibility({ page, dir, exe, inputField, outputField, button }) {
+  const upload = async (text) =>
+    page.locator("#file").setInputFiles({
+      name: "兼容动作.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(text),
+    });
+  const exported = path.join(dir, "compat.json");
+  const download = async () => {
+    const event = page.waitForEvent("download");
+    await button("导出").click();
+    await (await event).saveAs(exported);
+    return fs.readFileSync(exported, "utf8");
+  };
+  // 层次与字母大小写刻意不同。用原始数字记号比较，不能让测试自己的 JSON.parse 舍入。
+  const number = "9007199254740993";
+  const payload = (replacement) => JSON.stringify({
+    Variables: [
+      { Key: "原文", VarType: 0, DefaultValue: "A-B" },
+      { Key: "结果", Type: 0, IsOutput: true },
+    ],
+    Steps: [
+      {
+        StepRunnerKey: "SYS:StrReplace",
+        Inputs: { "Input.VaR": "原文", Old: { Value: "-" }, NEW: { Value: replacement, hint: "保留" } },
+        Outputs: { Output: { VarKey: "结果", note: "保留" } },
+      },
+      { StepRunnerKey: "sys:stop", InputParams: { Return: { VarKey: "结果" } } },
+    ],
+    unknownNumber: "large",
+  }).replace('"large"', number);
+  const asItem = (data) => ({
+    ItemData: JSON.stringify({
+      OperationType: "xAction",
+      Presentation: { Title: "多层 JSON 往返" },
+      OperationPayload: JSON.stringify({ Data: data, note: "外层" }),
+    }),
+    source: "synthetic",
+  });
+  const original = asItem(" " + payload("/") + "\n");
+  await upload("\uFEFF" + JSON.stringify(original));
+  await page.getByText("多层 JSON 往返", { exact: true }).waitFor();
+  assert.equal(await inputField("input").inputValue(), "原文");
+  assert.equal(await outputField("output").inputValue(), "结果");
+  assert.deepEqual(JSON.parse(await download()), original);
+  await inputField("new").fill("·");
+  await page.locator('[data-do="undo"]').click();
+  assert.deepEqual(JSON.parse(await download()), original);
+  await page.locator('[data-do="redo"]').click();
+  const edited = await download();
+  assert.deepEqual(JSON.parse(edited), asItem(payload("·")));
+  const result = JSON.parse(execFileSync(exe, ["run", exported], { encoding: "utf8" }));
+  assert.equal(result.outputs.结果, "A·B");
+  assert.equal(result.returnValue, "A·B");
+  await upload(edited);
+  await page.locator("#toast").filter({ hasText: "已导入动作" }).waitFor();
+  await page.keyboard.press("F5");
+  await page.getByText("运行成功", { exact: true }).waitFor();
+  assert.equal(await page.locator(".returned").innerText(), result.returnValue);
+  await button("动作设计器").click();
+
+  const aliases = {
+    presentation: { title: "保留别名" },
+    operationPayload: {
+      data: {
+        variables: [{ Name: "数值", varType: 12, Default: "large" }],
+        steps: [
+          { Key: "sys:assign", Inputs: { "Input.var": "数值" }, outputs: { "output.VAR": "数值" } },
+          { key: "sys:stop", inputs: { "return.var": "数值" } },
+        ],
+      },
+    },
+  };
+  const aliasText = JSON.stringify(aliases).replace('"large"', number);
+  await upload(aliasText);
+  await page.getByText("保留别名", { exact: true }).waitFor();
+  assert.equal(await inputField("input").inputValue(), "数值");
+  assert.equal(await outputField("output").inputValue(), "数值");
+  await page.locator('[data-kind="input"]').click();
+  await inputField("input").fill("42");
+  const changed = await download();
+  assert(changed.includes('"Default": ' + number));
+  const step = JSON.parse(changed).operationPayload.data.steps[0];
+  assert.deepEqual(step, { ...aliases.operationPayload.data.steps[0], Inputs: { Input: "42" } });
+  await page.locator('[data-kind="input"]').click();
+  assert.equal((await download()).replace(/\s+/g, ""), aliasText);
+  await page.locator('[data-do="vars"]').click();
+  await page.locator('[data-do="var-0"]').click();
+  assert.equal(await page.locator("#vardefault").inputValue(), number);
+  await page.locator("#isout").check();
+  await page.getByRole("dialog").getByRole("button", { name: "确定", exact: true }).click();
+  const flagged = await download();
+  assert(flagged.includes('"Default": ' + number));
+  assert.deepEqual(JSON.parse(flagged.replace(number, '"large"')).operationPayload.data.variables[0], {
+    Name: "数值", varType: 12, Default: "large", isOutput: true,
+  });
+  await page.locator('[data-do="undo"]').click();
+  await upload('{"steps":[{"stepRunnerKey":"sys:assign","inputs":{},"InputParams":{}}]}');
+  await page.getByText(/无法无损编辑重复字段/).waitFor();
+  await upload('{"steps":[{"stepRunnerKey":"sys:assign","inputs":{"input":1,"Input.Var":"x"}}]}');
+  await page.getByText(/无法无损编辑重复参数/).waitFor();
+  await upload('{"steps":[],"metadata":1e500}');
+  await page.getByText(/无法无损编辑此大数/).waitFor();
+  assert.equal((await download()).replace(/\s+/g, ""), aliasText);
+  console.log("嵌套字符串、大小写、紧凑参数、大整数、冲突拒绝与撤销通过，重新导入后 CLI 与浏览器结果一致");
 }
 verify().catch((e) => {
   console.error(e);

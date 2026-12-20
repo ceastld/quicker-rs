@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 //! GPUI 展示进程。关闭管道后退出，不注册热键，也不加载登录凭据或执行动作。
 mod field;
+mod frame;
 mod glyphs;
 mod manager;
 mod quick;
@@ -49,7 +50,12 @@ struct Root {
 impl Root {
     fn new(window: &mut Window, profile: std::path::PathBuf, cx: &mut Context<Self>) -> Self {
         cx.observe_window_activation(window, |this, window, _| {
-            if this.panel && this.visible && !window.is_window_active() {
+            // 管理窗口切换为面板会短暂隐藏。GPUI 延迟投递的旧失焦消息不能关闭新面板。
+            if this.panel
+                && this.visible
+                && !window.is_window_active()
+                && unsafe { GetForegroundWindow() != handle(window) }
+            {
                 send(this.epoch, Action::Hide)
             }
         })
@@ -98,6 +104,58 @@ fn handle(window: &Window) -> HWND {
     };
     h.hwnd.get() as _
 }
+#[derive(Default)]
+struct Frame {
+    panel: Option<bool>,
+    manager: Option<WINDOWPLACEMENT>,
+}
+impl Frame {
+    fn remember(&mut self, hwnd: HWND) {
+        if self.panel != Some(false) || !desktop::visible(hwnd) {
+            return;
+        }
+        unsafe {
+            let mut saved = WINDOWPLACEMENT {
+                length: size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            if GetWindowPlacement(hwnd, &mut saved) != 0 {
+                saved.showCmd = if IsZoomed(hwnd) != 0
+                    || (IsIconic(hwnd) != 0 && saved.flags & WPF_RESTORETOMAXIMIZED != 0)
+                {
+                    SW_SHOWMAXIMIZED as u32
+                } else {
+                    SW_SHOWNORMAL as u32
+                };
+                self.manager = Some(saved);
+            }
+        }
+    }
+    fn show(&mut self, hwnd: HWND, panel: bool) -> bool {
+        self.remember(hwnd);
+        unsafe {
+            let changed = self.panel != Some(panel);
+            if changed {
+                if IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                if desktop::visible(hwnd) {
+                    desktop::hide(hwnd);
+                }
+                frame::configure(hwnd, panel);
+                self.panel = Some(panel);
+            }
+            if !panel
+                && let Some(placement) = &self.manager
+                && SetWindowPlacement(hwnd, placement) != 0
+            {
+                SetForegroundWindow(hwnd);
+                return true;
+            }
+        }
+        false
+    }
+}
 fn position(hwnd: HWND, panel: bool) {
     unsafe {
         let mut point = POINT::default();
@@ -113,7 +171,7 @@ fn position(hwnd: HWND, panel: bool) {
         GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dy);
         let scale = |v: i32| (v * dpi as i32 + 48) / 96;
         let (w, h) = if panel {
-            (scale(460), scale(428))
+            (scale(460), scale(470))
         } else {
             (scale(1008), scale(654))
         };
@@ -134,7 +192,7 @@ fn position(hwnd: HWND, panel: bool) {
             y,
             w,
             h,
-            SWP_SHOWWINDOW,
+            SWP_SHOWWINDOW | SWP_FRAMECHANGED,
         );
         SetForegroundWindow(hwnd);
     }
@@ -178,11 +236,11 @@ fn main() {
                         appears_transparent: true,
                         ..Default::default()
                     }),
-                    kind: WindowKind::PopUp,
+                    kind: WindowKind::Normal,
                     focus: false,
                     show: false,
-                    is_resizable: false,
-                    is_minimizable: false,
+                    is_resizable: true,
+                    is_minimizable: true,
                     is_movable: true,
                     ..Default::default()
                 },
@@ -204,12 +262,8 @@ fn main() {
             let Ok(hwnd) = root.update(cx, |_, window, _| handle(window)) else {
                 return;
             };
-            // GPUI 的透明标题栏不需要系统非客户区。管理页和快捷面板共用一个原生窗口。
-            unsafe {
-                let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-                SetWindowLongW(hwnd, GWL_STYLE, ((style & !WS_CAPTION) | WS_POPUP) as _);
-            }
             cx.spawn(async move |cx| {
+                let mut frame = Frame::default();
                 while let Ok(msg) = rx.recv().await {
                     match msg {
                         Event::Quit => break,
@@ -220,7 +274,10 @@ fn main() {
                             }
                             // Windows 同步发送 WM_SIZE。先结束对窗口的可变借用再移动，以便引擎重排。
                             if matches!(view, View::Panel | View::Manage) {
-                                position(hwnd, view == View::Panel)
+                                let panel = view == View::Panel;
+                                if !frame.show(hwnd, panel) {
+                                    position(hwnd, panel)
+                                }
                             }
                         }
                         Event::Out(cmd) => {
@@ -247,6 +304,7 @@ fn main() {
                             }
                             if matches!(cmd.action, Action::Pick(_) | Action::Hide | Action::Manage)
                             {
+                                frame.remember(hwnd);
                                 desktop::hide(hwnd);
                             }
                             let Ok(mut line) = serde_json::to_vec(&cmd) else {

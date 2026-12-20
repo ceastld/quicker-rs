@@ -124,9 +124,17 @@ pub(super) fn result(pid: u32, main: Option<HWND>) -> Value {
     json!({"pid":pid,"mainWinHandle":main.unwrap_or(null_mut()) as isize,"mainWinTitle":main.map(windows::title).unwrap_or_default()})
 }
 
-pub(super) fn exists(raw: &str) -> Result<Value> {
+pub(super) fn exists(raw: &str, p: &Values) -> Result<Value> {
     let ids = find(raw)?;
-    let main = if ids.is_empty() {
+    // 只有唯一匹配且未绑定窗口字段时才能免去桌面枚举。多进程仍优先选有主窗口的实例。
+    let needs_window = p
+        .get("_outputs")
+        .and_then(Value::as_array)
+        .is_none_or(|keys| {
+            keys.iter()
+                .any(|k| matches!(k.as_str(), Some("mainwinhandle" | "mainwintitle")))
+        });
+    let main = if ids.is_empty() || (ids.len() == 1 && !needs_window) {
         None
     } else {
         main_window(&ids, &Values::new())?

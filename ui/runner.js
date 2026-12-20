@@ -11,7 +11,7 @@ const examples = {
   inputs: "{}",
 };
 let data = { ...examples };
-const readable = (v) => (v == null ? "" : typeof v === "object" ? JSON.stringify(v, null, 2) : String(v));
+const readable = (v) => (v == null ? "" : typeof v === "object" ? documentJSON(v, 2) : String(v));
 const brief = (v) =>
   Array.isArray(v)
     ? v.length + " 项"
@@ -32,7 +32,13 @@ function boot() {
   const url = URL.createObjectURL(new Blob([$("#worker").textContent], { type: "text/javascript" }));
   worker = new Worker(url);
   URL.revokeObjectURL(url);
-  worker.onmessage = (e) => finish(e.data);
+  worker.onmessage = ({ data }) => {
+    try {
+      finish(data.json ? { ...parseDocument(data.json), ms: data.ms, virtual: data.virtual } : data);
+    } catch (error) {
+      finish({ ok: false, error: { message: error.message }, frames: [] });
+    }
+  };
   worker.onerror = () =>
     finish({
       ok: false,
@@ -61,12 +67,12 @@ function run() {
   running = true;
   render();
   try {
-    const inputs = JSON.parse(data.inputs || "{}");
+    const inputs = parseDocument(data.inputs || "{}");
     if (!inputs || Array.isArray(inputs) || typeof inputs !== "object")
       throw Error("输入变量需填写 JSON 对象");
     if (!worker) boot();
     timer = setTimeout(() => cancel("执行超过 12 秒，已终止工作线程"), 12000);
-    worker.postMessage({ ...data, inputs, action });
+    worker.postMessage({ request: documentJSON({ ...data, inputs, action }) });
   } catch (e) {
     finish({ ok: false, error: { message: e.message }, frames: [] });
   }

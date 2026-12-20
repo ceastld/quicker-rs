@@ -15,4 +15,5 @@ mod pictures;
 mod progress;
 pub mod state_store;
 mod system_steps;
+pub mod trigger;
 mod win_actions;

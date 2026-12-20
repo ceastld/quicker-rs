@@ -28,6 +28,14 @@ pub enum View {
     Imported,
     LocalSaved,
     LocalRemoved,
+    PageSaved,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Section {
+    pub id: String,
+    pub name: String,
+    pub color: Option<u32>,
+    pub keys: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -43,6 +51,8 @@ pub struct Snapshot {
     pub selected: String,
     pub local: std::collections::BTreeMap<String, crate::config::Action>,
     pub pinned: Vec<String>,
+    pub pages: Vec<crate::config::Page>,
+    pub sections: Vec<Section>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Action {
@@ -60,6 +70,7 @@ pub enum Action {
         Option<Box<crate::config::Action>>,
     ),
     Pin(String, bool),
+    Pages(Vec<crate::config::Page>, Vec<crate::config::Page>),
     Save(Option<Binding>, Binding),
     Remove(Binding),
 }

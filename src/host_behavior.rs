@@ -1,4 +1,4 @@
-//! 仅使用测试线程创建的隐藏窗口。所有涉及窗口的动作都校验目标句柄。
+//! 系统查询只针对测试进程、临时路径及系统元数据。窗口动作仅允许测试线程创建的隐藏窗口。
 use super::{
     HOST_COMMAND, OPEN_MANAGEMENT, OPEN_PANEL, STOP_ACTIONS, TOGGLE_PAUSE, window_command,
 };
@@ -316,4 +316,156 @@ fn own_process_information_binds_without_reading_the_foreground() {
     );
     assert_eq!(report.variables["path"], path);
     assert!(host.shown.is_empty());
+}
+
+// 独立宿主避免初始化键鼠设备或取得前台窗口。参数绑定和步骤实现均走实际动作路径。
+struct QueryHost;
+impl Host for QueryHost {
+    fn emit(&mut self, _: &Event) -> Result<()> {
+        panic!("系统查询不应投递事件")
+    }
+    fn desktop(&mut self, key: &str, p: &Values) -> Result<Values> {
+        match key {
+            "checkprocessexists" => {
+                assert!(p["process"] == std::process::id() || p["process"] == 0);
+                let outputs = p["_outputs"].as_array().unwrap();
+                assert!(outputs.iter().all(|k| matches!(
+                    k.as_str(),
+                    Some("pid" | "pidlist" | "isexists" | "path" | "starttime")
+                )));
+                win_actions::execute(key, p, &Target::default())
+            }
+            "gentempfilepath" | "getfolderpath" | "getsysinfo" => {
+                if key == "getfolderpath" {
+                    assert!(matches!(
+                        p["folder"].as_str(),
+                        Some("Windows" | "UnknownTestFolder")
+                    ));
+                }
+                crate::system_steps::execute(key, p, &Target::default())
+            }
+            _ => panic!("未授权的系统查询 {key}"),
+        }
+    }
+}
+
+fn query(data: Value) -> Report {
+    let mut engine = Engine::new();
+    engine
+        .register("query", Program::compile(&data.to_string()).unwrap())
+        .unwrap();
+    engine.check("query", false).unwrap();
+    let report = engine
+        .run("query", &Options::default(), &mut QueryHost)
+        .unwrap();
+    assert!(report.events.is_empty());
+    report
+}
+
+#[test]
+fn process_query_binds_own_pid_and_clears_missing_result() {
+    let pid = std::process::id();
+    let report = query(json!({
+        "variables":[
+            {"key":"found","type":2},{"key":"pid","type":12},{"key":"ids","type":4},
+            {"key":"path"},{"key":"start","type":99},
+            {"key":"missing","type":2,"defaultValue":true},{"key":"absentId","type":12,"defaultValue":123},
+            {"key":"emptyList","type":4,"defaultValue":[1]},{"key":"emptyPath","defaultValue":"old"}
+        ],
+        "steps":[
+            {"stepRunnerKey":"sys:checkprocessexists","inputParams":{"process":pid},
+             "outputParams":{"isExists":"found","pid":"pid","pidList":"ids","path":"path","startTime":"start"}},
+            {"stepRunnerKey":"sys:checkprocessexists","inputParams":{"process":0},
+             "outputParams":{"isExists":"missing","pid":"absentId","pidList":"emptyList","path":"emptyPath"}}
+        ]
+    }));
+    assert!(report.warnings.is_empty());
+    let v = &report.variables;
+    assert_eq!(v["found"], true);
+    assert_eq!(v["pid"], pid);
+    assert_eq!(v["ids"], json!([pid]));
+    let exe = std::env::current_exe().unwrap();
+    assert!(
+        v["path"]
+            .as_str()
+            .unwrap()
+            .eq_ignore_ascii_case(&exe.to_string_lossy())
+    );
+    assert!(chrono::DateTime::parse_from_rfc3339(v["start"].as_str().unwrap()).is_ok());
+    assert_eq!(v["missing"], false);
+    assert_eq!(v["absentId"], 0);
+    assert_eq!(v["emptyList"], json!([]));
+    assert_eq!(v["emptyPath"], "");
+}
+
+#[test]
+fn temporary_names_are_unique_and_do_not_create_files() {
+    let report = query(json!({
+        "variables":[{"key":"a"},{"key":"b"},{"key":"ok","type":2,"defaultValue":true},{"key":"err"}],
+        "steps":[
+            {"stepRunnerKey":"sys:gentempfilepath","inputParams":{"ext":".tar.gz"},"outputParams":{"filePath":"a"}},
+            {"stepRunnerKey":"sys:gentempfilepath","inputParams":{"ext":"tar.gz"},"outputParams":{"filePath":"b"}},
+            {"stepRunnerKey":"sys:gentempfilepath","inputParams":{"ext":"../file","stopIfFail":false},
+             "outputParams":{"isSuccess":"ok","errorMessage":"err"}}
+        ]
+    }));
+    let v = &report.variables;
+    assert_ne!(v["a"], v["b"]);
+    for key in ["a", "b"] {
+        let path = std::path::Path::new(v[key].as_str().unwrap());
+        assert_eq!(path.parent().unwrap(), std::env::temp_dir());
+        let id = path
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .strip_suffix(".tar.gz")
+            .unwrap();
+        assert_eq!(id.len(), 32);
+        assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(!path.try_exists().unwrap());
+    }
+    assert_eq!(v["ok"], false);
+    assert_eq!(report.warnings.len(), 1);
+    assert_eq!(report.warnings[0].runner, "sys:gentempfilepath");
+    assert_eq!(v["err"], report.warnings[0].message);
+}
+
+#[test]
+fn windows_folder_and_invalid_folder_are_distinct() {
+    let report = query(json!({
+        "variables":[{"key":"dir"},{"key":"ok","type":2,"defaultValue":true}],
+        "steps":[
+            {"stepRunnerKey":"sys:getfolderpath","inputParams":{"folder":"Windows"},"outputParams":{"path":"dir"}},
+            {"stepRunnerKey":"sys:getfolderpath","inputParams":{"folder":"UnknownTestFolder","stopIfFail":false},
+             "outputParams":{"path":"dir","isSuccess":"ok"}}
+        ]
+    }));
+    let dir = report.variables["dir"].as_str().unwrap();
+    assert!(std::path::Path::new(dir).is_absolute());
+    assert!(dir.eq_ignore_ascii_case(&std::env::var("SystemRoot").unwrap()));
+    assert_eq!(report.variables["ok"], false);
+    assert_eq!(report.warnings.len(), 1);
+    assert_eq!(report.warnings[0].runner, "sys:getfolderpath");
+}
+
+#[test]
+fn uptime_is_bounded_by_system_ticks() {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+    let before = unsafe { GetTickCount64() } / 1000;
+    let report = query(json!({
+        "variables":[{"key":"seconds","type":12},{"key":"res"}],
+        "steps":[{"stepRunnerKey":"sys:getsysinfo",
+                  "outputParams":{"startupSeconds":"seconds","primaryScreenRes":"res"}}]
+    }));
+    let after = unsafe { GetTickCount64() } / 1000;
+    assert!(report.warnings.is_empty());
+    assert!((before..=after).contains(&report.variables["seconds"].as_u64().unwrap()));
+    let (w, h) = report.variables["res"]
+        .as_str()
+        .unwrap()
+        .split_once('x')
+        .unwrap();
+    // 无显示器的服务会话也能运行，允许系统返回零。
+    assert!(w.parse::<u32>().is_ok() && h.parse::<u32>().is_ok());
 }

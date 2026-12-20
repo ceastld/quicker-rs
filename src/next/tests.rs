@@ -74,6 +74,31 @@ fn projects_scope_pin_group_and_global_order() {
 }
 
 #[test]
+fn panel_sections_keep_next_group_order_color_and_account_scope() {
+    let mut snap = sample();
+    snap.scenes = serde_json::from_value(json!([
+        {"exe":"common","name":"通用","groups":[],"entries":[{"actionId":"a"}]},
+        {"exe":"test","name":"测试","groups":[
+            {"id":"g","name":"收集","markerColor":"#3C8fAB"},{"id":"h","name":"工具"},
+            {"id":"empty","name":"空页"}],
+        "entries":[{"actionId":"b","groupId":"h"},{"actionId":"a","groupId":"g"},
+            {"actionId":"C","groupId":"g","isPinned":true},{"actionId":"d","groupId":"lost"}]}
+    ]))
+    .unwrap();
+    let lib = Library::compile(&snap);
+    let pages = lib.sections("TEST.EXE");
+    assert_eq!(
+        pages.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        ["收集", "工具", "测试 · 其他", "通用"]
+    );
+    assert_eq!(pages[0].keys, ["next:account:c", "next:account:a"]);
+    assert_eq!(pages[0].color, Some(0x3c8fab));
+    assert_eq!(pages[2].keys, ["next:account:d"]);
+    assert_eq!(lib.sections("another.exe").len(), 1);
+    assert_eq!(lib.current("test.exe"), [2, 1, 0, 3]);
+}
+
+#[test]
 fn multi_step_execution_uses_the_shared_library() {
     let mut data = sample();
     let raw = json!({"operationType":"xAction","operationPayload":{"steps":[
@@ -329,4 +354,147 @@ fn nested_next_actions_keep_text_literal_and_resolve_ordinary_actions_before_pre
     );
     assert_eq!(result.steps, 6);
     assert!(lib.actions[4].flow.is_none());
+}
+
+#[test]
+fn ordinary_input_runs_only_literal_data_with_delays_and_key_options() {
+    use quicker_engine::{Event, Host, Options, Trace, Values};
+    #[derive(Default)]
+    struct Capture(Vec<(String, Values)>);
+    impl Host for Capture {
+        fn emit(&mut self, _: &Event) -> quicker_engine::Result<()> {
+            Ok(())
+        }
+        fn desktop(&mut self, op: &str, _: &Values) -> quicker_engine::Result<Values> {
+            assert_eq!(op, "keyinput");
+            Ok(Values::new())
+        }
+        fn after_step(
+            &mut self,
+            t: &Trace,
+            p: &Values,
+            _: &Values,
+            _: Option<&quicker_engine::Error>,
+        ) {
+            self.0.push((t.runner.clone(), p.clone()));
+        }
+    }
+    let mut data = sample();
+    let keyboard = json!({"OperationType":"Input.KeyInput","OperationPayload":{
+        "ctrlKeys":[17,16],"keys":[75,76],"repeat":2,"interval":4,"holdMs":3
+    }});
+    let wait = json!({"operationType":"Input.WaitTime","operationPayload":{"delayMs":3}});
+    let steps = json!({"baseDelay":2,"Steps":[
+        {"OperationType":"Input.SendText","OperationPayload":{"PayloadType":"Input.SendText","Content":"$=fake({x})","Method":"input","AppendReturn":true},"DelayMs":1},
+        {"enabled":false,"OperationType":"Script.CSharp","delayMs":999},
+        keyboard,wait,
+        {"operationType":"Input.HotKey","operationPayload":{"data":"2|65"}},
+        {"operationType":"Input.SendKeys","operationPayload":{"data":"^v"}},
+        {"operationType":"Input.SendText","operationPayload":{"method":"paste","text":"{literal}"}}
+    ]});
+    data.items[1].content =
+        json!({"OperationType":"Input.MultiStep","OperationPayload":steps.to_string()}).to_string();
+    data.items[2].content = keyboard.to_string();
+    data.items[5].content = wait.to_string();
+    let lib = Library::compile(&data);
+    for (i, id) in [(1, "b"), (2, "c"), (3, "b"), (5, "f")] {
+        assert_eq!(
+            lib.actions[i].flow.as_deref(),
+            Some(id),
+            "{}",
+            lib.actions[i].operation
+        );
+    }
+    let mut host = Capture::default();
+    let result = lib
+        .engine
+        .run(
+            "b",
+            &Options {
+                trace: true,
+                ..Default::default()
+            },
+            &mut host,
+        )
+        .unwrap();
+    assert!(
+        matches!(&result.events[..],[Event::Text{text,method},Event::Text{text:end,method:last}] if text=="$=fake({x})"&&method=="input"&&end=="{literal}"&&last=="paste")
+    );
+    let keys: Vec<_> = host
+        .0
+        .iter()
+        .filter(|(op, _)| op == "sys:keyinput")
+        .map(|(_, p)| p)
+        .collect();
+    assert_eq!(keys.len(), 4);
+    assert_eq!(keys[0]["keys"], "Enter");
+    assert_eq!(keys[1]["keys"], json!({"CtrlKeys":[17,16],"Keys":[75,76]}));
+    assert_eq!(keys[1]["repeat"], 2);
+    assert_eq!(keys[1]["holdms"], 3);
+    assert_eq!(keys[1]["interval"], 4);
+    assert_eq!(keys[2]["keys"], "Ctrl+A");
+    assert_eq!(keys[3]["keys"], "Ctrl+v");
+    let delays: Vec<_> = host
+        .0
+        .iter()
+        .filter(|(op, _)| op == "sys:delay")
+        .map(|(_, p)| p["delayms"].as_i64().unwrap())
+        .collect();
+    assert_eq!(delays, [1, 2, 2, 3, 2, 2, 2]);
+}
+
+#[test]
+fn ordinary_input_rejects_whole_unsafe_or_invalid_sequence_before_execution() {
+    use quicker_engine::{Program, Values};
+    for disallowed in [
+        "run",
+        "jsscript",
+        "shelloperation",
+        "inputscript",
+        "sendkeys",
+        "runaction",
+    ] {
+        assert!(Program::literal_inputs("test", vec![(disallowed, Values::new())]).is_err());
+    }
+    let mut data = sample();
+    data.items[0].content=json!({"operationType":"xAction","operationPayload":{"steps":[
+        {"stepRunnerKey":"sys:runaction","inputParams":{"type":"StartAction","actionId":"b","wait":true}}
+    ]}}).to_string();
+    for (kind, payload) in [
+        ("Script.CSharp", json!({})),
+        ("Basic.Run.Program", json!({"path":"example.exe"})),
+        ("Input.SendKeys", json!({"keys":"^v\ninput:test"})),
+        ("Input.SendText", json!({"content":"FILE:example.txt"})),
+        ("Input.SendText", json!({"content":"{selection}"})),
+        ("Input.KeyInput", json!({"keys":[1]})),
+        ("Input.KeyInput", json!({"keys":[65],"repeat":1001})),
+        ("Input.KeyInput", json!({"keys":[65],"ctrlKeys":[65]})),
+        ("Input.WaitTime", json!({"delayMs":-1})),
+        (
+            "Input.WaitTime",
+            json!({"delayMs":1,"payloadType":"Script.CSharp"}),
+        ),
+    ] {
+        data.items[1].content =
+            json!({"operationType":"Input.MultiStep","operationPayload":{"steps":[
+                {"operationType":"Input.SendText","operationPayload":{"content":"first"}},
+                {"operationType":kind,"operationPayload":payload}
+            ]}})
+            .to_string();
+        let lib = Library::compile(&data);
+        assert!(
+            lib.actions[0].flow.is_none()
+                && lib.actions[1].flow.is_none()
+                && lib.actions[3].flow.is_none(),
+            "{kind}"
+        );
+        assert!(lib.engine.check("b", true).is_err());
+    }
+    data.items[1].content = json!({
+        "operationType":"Input.MultiStep",
+        "operationPayload":{"steps":[]},
+        "itemData":{"steps":[{"stepRunnerKey":"sys:comment"}]}
+    })
+    .to_string();
+    assert!(Library::compile(&data).engine.check("b", true).is_err());
 }

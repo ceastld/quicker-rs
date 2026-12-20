@@ -18,7 +18,7 @@ self.onmessage = async ({ data }) => {
       },
     };
     const wasm = new WebAssembly.Instance(await modulePromise, { env }).exports;
-    const bytes = new TextEncoder().encode(JSON.stringify(data));
+    const bytes = new TextEncoder().encode(data.request);
     if (bytes.length > 1048576) throw Error("动作与输入合计不能超过 1 MiB");
     const start = performance.now();
     const ptr = wasm.prepare(bytes.length);
@@ -27,7 +27,7 @@ self.onmessage = async ({ data }) => {
     const ms = performance.now() - start;
     if (wasm.output_size() > 8388608) throw Error("结果超过 8 MiB，请缩小输入");
     const json = new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, out, wasm.output_size()));
-    postMessage({ ...JSON.parse(json), ms, virtual });
+    postMessage({ json, ms, virtual });
   } catch (e) {
     postMessage({ ok: false, error: { message: e.message }, frames: [] });
   }

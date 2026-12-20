@@ -1,37 +1,11 @@
 //! Raw Input 只提供事件。识别器不拦截按键，不保存历史轨迹。
 use crate::bindings::{Mouse, Trigger};
 
-const MAX_SEGMENTS: usize = 8;
+pub use quicker_windows::trigger::Gesture;
+use quicker_windows::trigger::MAX_SEGMENTS;
 const STEP: i32 = 30;
 const HOLD_MS: u64 = 600;
 const TIMEOUT_MS: u64 = 3000;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Gesture {
-    Stroke([u8; MAX_SEGMENTS]),
-    Double,
-    Hold,
-}
-
-impl Gesture {
-    pub fn parse(value: &str) -> Result<Self, String> {
-        let code = value.trim().to_ascii_uppercase();
-        match code.as_str() {
-            "DOUBLE" => return Ok(Self::Double),
-            "HOLD" => return Ok(Self::Hold),
-            _ => {}
-        }
-        if !(1..=MAX_SEGMENTS).contains(&code.len())
-            || !code.bytes().all(|b| b"UDLR".contains(&b))
-            || code.as_bytes().windows(2).any(|w| w[0] == w[1])
-        {
-            return Err("手势请填 Double、Hold 或 1～8 段 UDLR 方向，相邻方向不能重复".into());
-        }
-        let mut directions = [0; MAX_SEGMENTS];
-        directions[..code.len()].copy_from_slice(code.as_bytes());
-        Ok(Self::Stroke(directions))
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Origin {

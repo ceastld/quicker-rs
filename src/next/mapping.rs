@@ -1,4 +1,5 @@
 use super::{Document, Snapshot};
+use crate::bridge::Section;
 use crate::config::{Action, Kind};
 use quicker_engine::{Engine, Program};
 use serde_json::Value;
@@ -18,6 +19,7 @@ pub struct Library {
     pub actions: Vec<Remote>,
     pub engine: Arc<Engine>,
     scenes: HashMap<String, Vec<usize>>,
+    sections: HashMap<String, Vec<Section>>,
 }
 
 impl Library {
@@ -66,17 +68,23 @@ impl Library {
                     a.validate().ok()?;
                     basic_program(&a)
                 });
-                let extended =
-                    if operation.eq_ignore_ascii_case("input.sendkeys") && mapped.is_none() {
-                        sequence(doc)
-                    } else {
-                        None
-                    };
+                let input = operation.to_ascii_lowercase().starts_with("input.");
+                let extended = if mapped.is_none() && input {
+                    sequence(doc, &operation)
+                } else {
+                    None
+                };
                 if extended.is_some() {
                     linked = Some(id.clone())
                 }
                 let status = if let Some(p) = converted.or(extended) {
                     engine.register(&id, p)
+                } else if input {
+                    // 普通输入失败时不能回退到组合动作解析器，避免误执行夹带的 itemData。
+                    Err(quicker_engine::Error::new(
+                        "INVALID_INPUT",
+                        "不支持的普通输入动作",
+                    ))
                 } else {
                     Program::compile(&doc.content).and_then(|p| engine.register(&id, p))
                 };
@@ -130,42 +138,87 @@ impl Library {
             });
         }
         let mut scenes = HashMap::new();
+        let mut sections = HashMap::new();
         for scene in &snapshot.scenes {
             let exe = scene.exe.to_ascii_lowercase();
+            // Next 按组定义的顺序显示，每组内部置顶在前，未分组的项在最后。
+            let groups: HashMap<_, _> = scene
+                .groups
+                .iter()
+                .enumerate()
+                .map(|(i, g)| (g.id.as_str(), i))
+                .collect();
+            let mut pages: Vec<_> = scene
+                .groups
+                .iter()
+                .map(|g| {
+                    let color = g
+                        .marker_color
+                        .strip_prefix('#')
+                        .filter(|s| s.len() == 6)
+                        .and_then(|s| u32::from_str_radix(s, 16).ok());
+                    Section {
+                        id: format!("next:{}:{exe}:{}", snapshot.scope, g.id),
+                        name: g.name.clone(),
+                        color,
+                        keys: vec![],
+                    }
+                })
+                .collect();
+            pages.push(Section {
+                id: format!("next:{}:{exe}:", snapshot.scope),
+                name: if scene.groups.is_empty() {
+                    scene.name.clone()
+                } else {
+                    format!("{} · 其他", scene.name)
+                },
+                color: None,
+                keys: vec![],
+            });
             let mut ordered = Vec::new();
             let mut entries: Vec<_> = scene.entries.iter().collect();
             entries.sort_by_key(|e| !e.is_pinned);
             for e in entries {
                 if let Some(&i) = indices.get(&e.action_id.to_ascii_lowercase()) {
                     ordered.push(i);
-                    let group = scene
-                        .groups
-                        .iter()
-                        .find(|g| Some(&g.id) == e.group_id.as_ref());
+                    let slot = e
+                        .group_id
+                        .as_deref()
+                        .and_then(|id| groups.get(id))
+                        .copied()
+                        .unwrap_or(scene.groups.len());
+                    pages[slot].keys.push(format!("next:{}", actions[i].key));
+                    let group = scene.groups.get(slot);
                     let context = &mut actions[i].context;
                     if !context.is_empty() {
                         context.push_str(" / ");
                     }
-                    context.push_str(&scene.name);
+                    context.push_str(if scene.name.is_empty() {
+                        &exe
+                    } else {
+                        &scene.name
+                    });
                     if let Some(g) = group {
                         context.push_str(" · ");
                         context.push_str(&g.name);
                     }
                 }
             }
+            pages.retain(|p| !p.keys.is_empty());
+            sections.insert(exe.clone(), pages);
             scenes.insert(exe, ordered);
         }
         Self {
             actions,
             scenes,
+            sections,
             engine: Arc::new(engine),
         }
     }
 
-    pub fn current(&self, app: &str) -> Vec<usize> {
+    fn scene_names(&self, app: &str) -> Vec<String> {
         let name = app.to_ascii_lowercase();
-        let mut seen = HashSet::new();
-        let mut positions = Vec::new();
+        let mut names = Vec::new();
         for key in [
             name.as_str(),
             name.trim_end_matches(".exe"),
@@ -173,7 +226,23 @@ impl Library {
             "global",
             "common",
         ] {
-            if let Some(ids) = self.scenes.get(key) {
+            if !key.is_empty() && self.scenes.contains_key(key) && !names.iter().any(|s| s == key) {
+                names.push(key.to_owned());
+            }
+        }
+        names
+    }
+    pub fn sections(&self, app: &str) -> Vec<Section> {
+        self.scene_names(app)
+            .iter()
+            .flat_map(|key| self.sections[key].iter().cloned())
+            .collect()
+    }
+    pub fn current(&self, app: &str) -> Vec<usize> {
+        let mut seen = HashSet::new();
+        let mut positions = Vec::new();
+        for key in self.scene_names(app) {
+            if let Some(ids) = self.scenes.get(&key) {
                 positions.extend(ids.iter().copied().filter(|&i| seen.insert(i)));
             }
         }
@@ -305,24 +374,189 @@ fn basic_program(a: &Action) -> Option<Program> {
     )
     .ok()
 }
-fn sequence(doc: &Document) -> Option<Program> {
-    let root: Value = serde_json::from_str(&doc.content).ok()?;
-    let payload = field(&root, "operationPayload")?;
-    let body = if let Some(raw) = payload.as_str() {
-        serde_json::from_str(raw).ok()?
-    } else {
-        payload.clone()
+type InputStep = (&'static str, quicker_engine::Values);
+
+fn one(op: &'static str, key: &str, value: impl Into<Value>) -> InputStep {
+    (
+        op,
+        quicker_engine::Values::from_iter([(key.into(), value.into())]),
+    )
+}
+
+fn integer(p: &Value, names: &[&str], default: i32) -> Option<i32> {
+    match names.iter().find_map(|k| field(p, k)) {
+        Some(Value::String(v)) => v.trim().parse().ok(),
+        Some(v) => i32::try_from(v.as_i64()?).ok(),
+        None => Some(default),
+    }
+}
+
+fn switch(p: &Value, name: &str, default: bool) -> Option<bool> {
+    match field(p, name) {
+        None => Some(default),
+        Some(v) if v == true || v == 1 || v == "true" || v == "1" => Some(true),
+        Some(v) if v == false || v == 0 || v == "false" || v == "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn payload(root: &Value, op: &str) -> Option<Value> {
+    let p = field(root, "operationPayload")?;
+    let p = match p.as_str() {
+        Some(raw) => serde_json::from_str(raw).ok()?,
+        None => p.clone(),
     };
-    let keys = string(&body, &["data", "keys"])?;
-    if keys.is_empty() || keys.len() > 32768 || keys.contains(['\r', '\n', '\0']) {
+    if let Some(kind) = field(&p, "payloadType")
+        && !kind.as_str()?.eq_ignore_ascii_case(op)
+    {
         return None;
     }
-    Program::literal_step(
-        &doc.meta.title,
-        "sendkeys",
-        quicker_engine::Values::from_iter([("keys".into(), keys.into())]),
-    )
-    .ok()
+    p.is_object().then_some(p)
+}
+
+fn keyboard(p: &Value) -> Option<InputStep> {
+    let keys = field(p, "keys")?.as_array()?;
+    let mods = match field(p, "ctrlKeys") {
+        Some(v) => v.as_array()?.as_slice(),
+        None => &[],
+    };
+    if !(1..=64).contains(&keys.len()) || mods.len() > 8 {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    for m in mods {
+        let vk = m.as_u64()?;
+        if !matches!(vk, 16..=18 | 91 | 92 | 160..=165) || !seen.insert(vk) {
+            return None;
+        }
+    }
+    for key in keys {
+        let vk = key.as_u64()?;
+        if !(8..=254).contains(&vk) || seen.contains(&vk) {
+            return None;
+        }
+    }
+    let repeat = integer(p, &["repeat"], 1)?;
+    let interval = integer(p, &["interval"], 1)?;
+    let hold = integer(p, &["holdMs"], -1)?;
+    if !(1..=1000).contains(&repeat) || interval < 0 || hold < -1 {
+        return None;
+    }
+    let data = serde_json::json!({"CtrlKeys":mods, "Keys":keys});
+    Some((
+        "keyinput",
+        quicker_engine::Values::from_iter([
+            ("keys".into(), data),
+            ("repeat".into(), repeat.into()),
+            ("interval".into(), interval.into()),
+            ("holdms".into(), hold.into()),
+        ]),
+    ))
+}
+
+fn input_step(op: &str, p: &Value, steps: &mut Vec<InputStep>) -> Option<()> {
+    match op {
+        "input.keyinput" => steps.push(keyboard(p)?),
+        "input.waittime" => {
+            let ms = integer(p, &["delayMs", "ms", "data"], -1)?;
+            if ms < 0 {
+                return None;
+            }
+            steps.push(one("delay", "delayms", ms));
+        }
+        "input.hotkey" | "input.sendkeys" => {
+            // 序列中只接受可以完整预检的单个组合键，不拼接输入脚本。
+            let keys = if op == "input.hotkey" {
+                hotkey(string(p, &["data", "hotkey"])?)?
+            } else {
+                sendkeys(string(p, &["data", "keys"])?)?
+            };
+            crate::keys::parse(&keys).ok()?;
+            steps.push(one("keyinput", "keys", keys));
+        }
+        "input.sendtext" => {
+            let content = string(p, &["content", "text", "data"])?;
+            if content.is_empty() || content.contains('\0') || content.encode_utf16().count() > 4096
+            {
+                return None;
+            }
+            let lower = content.to_ascii_lowercase();
+            if lower.starts_with("file:")
+                || lower.contains("{selection}")
+                || lower.contains("{cliptext}")
+                || lower.contains("{0")
+            {
+                return None;
+            }
+            let method = match field(p, "method") {
+                None => "paste",
+                Some(v) if v.as_str()?.eq_ignore_ascii_case("input") => "input",
+                Some(v) if v.as_str()?.eq_ignore_ascii_case("paste") => "paste",
+                _ => return None,
+            };
+            steps.push((
+                "outputtext",
+                quicker_engine::Values::from_iter([
+                    ("content".into(), content.into()),
+                    ("method".into(), method.into()),
+                ]),
+            ));
+            if switch(p, "appendReturn", false)? {
+                steps.push(one("keyinput", "keys", "Enter"));
+            }
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+fn sequence(doc: &Document, operation: &str) -> Option<Program> {
+    let root: Value = serde_json::from_str(&doc.content).ok()?;
+    let op = operation.to_ascii_lowercase();
+    let body = payload(&root, &op)?;
+    let mut steps = Vec::new();
+    match op.as_str() {
+        "input.sendkeys" => {
+            let keys = string(&body, &["data", "keys"])?;
+            if keys.is_empty() || keys.len() > 32768 || keys.contains(['\r', '\n', '\0']) {
+                return None;
+            }
+            return Program::literal_step(
+                &doc.meta.title,
+                "sendkeys",
+                quicker_engine::Values::from_iter([("keys".into(), keys.into())]),
+            )
+            .ok();
+        }
+        "input.multistep" => {
+            let items = field(&body, "steps")?.as_array()?;
+            let base = integer(&body, &["baseDelay"], 0)?;
+            if base < 0 || items.len() > 256 {
+                return None;
+            }
+            for item in items {
+                if !switch(item, "enabled", true)? || switch(item, "disabled", false)? {
+                    continue;
+                }
+                let kind = field(item, "operationType")?.as_str()?.to_ascii_lowercase();
+                let data = payload(item, &kind)?;
+                let after = integer(item, &["delayMs"], 0)?;
+                if after < 0 {
+                    return None;
+                }
+                if !steps.is_empty() && base > 0 {
+                    steps.push(one("delay", "delayms", base));
+                }
+                input_step(&kind, &data, &mut steps)?;
+                if after > 0 {
+                    steps.push(one("delay", "delayms", after));
+                }
+            }
+        }
+        "input.keyinput" | "input.waittime" => input_step(&op, &body, &mut steps)?,
+        _ => return None,
+    }
+    Program::literal_inputs(&doc.meta.title, steps).ok()
 }
 fn translate(
     doc: &Document,
@@ -349,6 +583,10 @@ fn translate(
     };
     match op.to_ascii_lowercase().as_str() {
         "xaction" => {
+            *linked = Some(doc.meta.id.to_ascii_lowercase());
+            None
+        }
+        "input.keyinput" | "input.waittime" | "input.multistep" if depth > 0 => {
             *linked = Some(doc.meta.id.to_ascii_lowercase());
             None
         }

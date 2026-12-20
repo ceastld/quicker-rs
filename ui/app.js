@@ -1,4 +1,4 @@
-let action = structuredClone(sample),
+let action = decode(structuredClone(sample)),
   mode = "design",
   selected = 2,
   query = "",
@@ -43,7 +43,7 @@ function updateTools() {
     if ($('[data-do="' + name + '"]'))
       $('[data-do="' + name + '"]').disabled = !(name === "undo" ? past : future).length;
 }
-const snapshot = () => ({ action: structuredClone(action), selected, scopeIndex });
+const snapshot = () => ({ source: documentJSON(action), selected, scopeIndex });
 let lastField;
 function change(fn, keep = false, field) {
   const merge = field && lastField === field;
@@ -71,7 +71,9 @@ function change(fn, keep = false, field) {
 function restore(from, to) {
   if (!from.length) return;
   to.push(snapshot());
-  ({ action, selected, scopeIndex } = from.pop());
+  const previous = from.pop();
+  action = decode(parseDocument(previous.source));
+  ({ selected, scopeIndex } = previous);
   report = null;
   varsTab = false;
   render();
@@ -106,17 +108,6 @@ function validateStep(s, depth = 0) {
       s[k].forEach((v) => validateStep(v, depth + 1));
     }
 }
-function decode(json) {
-  const expand = (v) => (typeof v === "string" ? JSON.parse(v) : v);
-  const root = expand(json.itemData ?? json);
-  const obj = expand(root.operationPayload ?? root);
-  const payload = obj.steps ? obj : expand(obj.Data ?? obj.data);
-  if (!Array.isArray(payload?.steps)) throw Error("需要包含 steps 数组的 Quicker 组合动作");
-  assertScope(payload);
-  return root.operationPayload
-    ? { ...root, operationPayload: payload }
-    : { operationType: "xAction", operationPayload: payload };
-}
 function loadAction(value) {
   const valid = decode(value);
   change(() => {
@@ -133,10 +124,11 @@ function loadAction(value) {
 function source(s) {
   show(
     s ? "步骤 JSON" : "动作 JSON",
-    `<textarea class="source" aria-label="JSON 源码" spellcheck="false">${esc(JSON.stringify(s || action, null, 2))}</textarea>`,
+    `<textarea class="source" aria-label="JSON 源码" spellcheck="false">${esc(documentJSON(s || action, 2))}</textarea>`,
     () => {
-      const obj = JSON.parse($(".source").value);
+      const obj = parseDocument($(".source").value);
       if (!s) return loadAction(obj);
+      prepareStep(obj);
       validateStep(obj);
       const r = rows()[selected];
       change(() => {
@@ -244,7 +236,7 @@ const commands = {
         const name = $("#name").value.trim();
         if (!name) throw Error("请输入名称");
         change(() => {
-          action.presentation = { ...action.presentation, title: name };
+          (action.presentation ??= {}).title = name;
           if (rootBody().name) rootBody().name = name;
         });
       },
@@ -257,7 +249,7 @@ const commands = {
     move(r, 1);
   },
   duplicate(r) {
-    change(() => insert(structuredClone(r.s), r));
+    change(() => insert(prepareStep(parseDocument(documentJSON(r.s))), r));
   },
   delete(r) {
     if (r) change(() => r.block.splice(r.index, 1));
@@ -276,7 +268,7 @@ const commands = {
   export() {
     const link = document.createElement("a");
     link.href = URL.createObjectURL(
-      new Blob([JSON.stringify(action, null, 2)], { type: "application/json" }),
+      new Blob([documentJSON(action, 2)], { type: "application/json" }),
     );
     link.download = actionName().replace(/[\\/:*?"<>|]/g, "_") + ".json";
     link.click();
@@ -368,8 +360,7 @@ document.addEventListener("click", (e) => {
     const prev = suggestedVariable(def) || body().variables.at(-1);
     if (!v?.varKey && !prev) return bindVariable(r.s, kind, false);
     change(() => {
-      const params = (r.s.inputParams ??= {});
-      params[parameterKey(params, kind)] = v?.varKey ? (def[1]?.varKey ? "" : def[1]) : V(prev.key);
+      setParam(r.s, kind, v?.varKey ? (def[1]?.varKey ? "" : def[1]) : V(prev.key));
     });
   } else if (input) {
     inputTab = input;
@@ -382,7 +373,7 @@ $("#file").onchange = async (e) => {
   if (!file) return;
   try {
     if (file.size > 1048576) throw Error("请选择不超过 1 MiB 的动作");
-    loadAction(JSON.parse(await file.text()));
+    loadAction(parseDocument(await file.text()));
     toast("已导入动作");
   } catch (err) {
     toast(err.message);

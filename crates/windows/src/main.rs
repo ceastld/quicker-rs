@@ -222,7 +222,7 @@ impl App {
                 .iter()
                 .filter(|c| c.key.starts_with("next:") && c.plan.is_some())
                 .count();
-            self.ui.status(&format!("已预编译 · {count} 个 Next 动作可直接运行。选择动作，填写触发方式，点「保存绑定」。"))
+            self.ui.status(&format!("已预编译 · {count} 个 Next 动作已通过静态检查。选择动作，填写触发方式，点「保存绑定」。"))
         }
         self.refresh_panel();
     }
@@ -442,9 +442,22 @@ impl App {
         let Some(plan) = choice.plan.clone() else {
             return;
         };
-        self.start_action(plan, choice.title.clone(), param, target);
+        self.start_action(
+            plan,
+            choice.key.clone(),
+            choice.title.clone(),
+            param,
+            target,
+        );
     }
-    fn start_action(&mut self, plan: Plan, title: String, param: String, target: Target) {
+    fn start_action(
+        &mut self,
+        plan: Plan,
+        key: String,
+        title: String,
+        param: String,
+        target: Target,
+    ) {
         if matches!(plan, Plan::Panel) {
             self.panel(target);
             return;
@@ -464,6 +477,8 @@ impl App {
         {
             self.in_flight = None;
             self.ui.error("执行线程已退出，请重启执行器");
+        } else {
+            self.surface.running_key = Some(key);
         }
     }
     fn account(&mut self, refresh: bool) -> Result<(), String> {

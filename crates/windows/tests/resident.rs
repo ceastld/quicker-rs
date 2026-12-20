@@ -84,6 +84,17 @@ fn run(use_next: bool) {
         .unwrap();
         let lib = next::Library::compile(&snapshot);
         verify_next_examples(&lib);
+        let chrome = lib.sections("CHROME.EXE");
+        let other = lib.sections("editor.exe");
+        assert_eq!(chrome.len(), 2);
+        assert_eq!(other.len(), 1);
+        assert_eq!(chrome[0].name, "浏览器工具");
+        assert_eq!(chrome[0].color, Some(0x16a486));
+        assert_eq!(chrome[0].keys.len(), 1);
+        assert_eq!(chrome[1].keys, other[0].keys);
+        assert_eq!(chrome[1].keys.len(), 2);
+        assert_eq!(chrome[0].keys[0], chrome[1].keys[0]);
+        assert_eq!(lib.current("chrome.exe").len(), 2);
         let item = lib
             .actions
             .iter()

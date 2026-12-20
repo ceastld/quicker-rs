@@ -208,11 +208,32 @@ impl Program {
         ) {
             return Err(Error::invalid("不支持的普通动作"));
         }
-        let mut step = build_step(&Value::Null, op, "1", 0)?;
-        step.args = params
-            .into_iter()
-            .map(|(key, value)| (key.to_ascii_lowercase(), Expr::Const(value)))
-            .collect();
+        Self::literal(name, vec![(op, params)])
+    }
+
+    /// 普通多步输入只允许键盘、文字及等待。不能嵌入程序启动、脚本或调用其他动作。
+    pub fn literal_inputs(name: &str, inputs: Vec<(&str, Values)>) -> Result<Self> {
+        if inputs.is_empty()
+            || inputs.len() > 1024
+            || inputs
+                .iter()
+                .any(|(op, _)| !matches!(*op, "keyinput" | "outputtext" | "delay"))
+        {
+            return Err(Error::invalid("不支持的多步输入"));
+        }
+        Self::literal(name, inputs)
+    }
+
+    fn literal(name: &str, inputs: Vec<(&str, Values)>) -> Result<Self> {
+        let mut steps = Vec::with_capacity(inputs.len());
+        for (index, (op, params)) in inputs.into_iter().enumerate() {
+            let mut step = build_step(&Value::Null, op, &(index + 1).to_string(), 0)?;
+            step.args = params
+                .into_iter()
+                .map(|(key, value)| (key.to_ascii_lowercase(), Expr::Const(value)))
+                .collect();
+            steps.push(step);
+        }
         Ok(Self {
             id: String::new(),
             name: name.to_owned(),
@@ -221,7 +242,7 @@ impl Program {
                 id: String::new(),
                 name: name.to_owned(),
                 vars: HashMap::new(),
-                steps: vec![step],
+                steps,
                 subs: vec![],
             },
         })
@@ -282,7 +303,14 @@ fn compile_scope(v: &Value, depth: usize) -> Result<Scope> {
     let id = string(v, "id");
     let mut vars = HashMap::new();
     for def in array(v, "variables")? {
-        let key = string(def, "key");
+        let key = string(
+            def,
+            if field(def, "key").is_some() {
+                "key"
+            } else {
+                "name"
+            },
+        );
         if key.is_empty() || vars.contains_key(&key) {
             return Err(Error::invalid(format!("变量名为空或重复 {key}")));
         }
@@ -293,7 +321,10 @@ fn compile_scope(v: &Value, depth: usize) -> Result<Scope> {
             .to_ascii_lowercase();
         let initial = convert(
             &kind,
-            field(def, "defaultValue").cloned().unwrap_or_default(),
+            field(def, "defaultValue")
+                .or_else(|| field(def, "default"))
+                .cloned()
+                .unwrap_or_default(),
         )
         .map_err(|e| Error::invalid(format!("变量 {key} · {e}")))?;
         vars.insert(
@@ -334,7 +365,15 @@ fn compile_block(steps: &[Value], prefix: &str, depth: usize) -> Result<Vec<Step
             continue;
         }
         let path = format!("{prefix}{}", i + 1);
-        let key = string(step, "stepRunnerKey").to_ascii_lowercase();
+        let key = string(
+            step,
+            if field(step, "stepRunnerKey").is_some() {
+                "stepRunnerKey"
+            } else {
+                "key"
+            },
+        )
+        .to_ascii_lowercase();
         let op = match key.strip_prefix("sys:").unwrap_or(&key) {
             "if-only" => "simpleif",
             "loop" => "each",
@@ -392,7 +431,12 @@ fn build_step(step: &Value, op: &str, path: &str, depth: usize) -> Result<Step> 
             _ => return Err(Error::invalid("输出目标必须是变量名")),
         };
         if !dest.is_empty() {
-            outputs.push((key.trim().to_lowercase(), dest));
+            let lower = key.trim().to_lowercase();
+            let key = lower.strip_suffix(".var").unwrap_or(&lower);
+            if outputs.iter().any(|(k, _)| k == key) {
+                return Err(Error::invalid(format!("重复输出 {key}")));
+            }
+            outputs.push((key.to_owned(), dest));
         }
     }
     let delay = field(step, "delayMs")

@@ -146,6 +146,8 @@ struct Scene {
 struct Group {
     id: String,
     name: String,
+    #[serde(default, rename = "markerColor")]
+    marker_color: String,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

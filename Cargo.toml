@@ -5,7 +5,7 @@ resolver = "3"
 
 [package]
 name = "quicker-rs"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Windows 本地动作执行引擎、GPUI 快捷面板和动作管理器"
@@ -16,6 +16,7 @@ publish = false
 [dependencies]
 serde_json = "1"
 unicode-segmentation = "1"
+pinyin = { version = "0.11", default-features = false, features = ["plain"] }
 quicker-windows = { path = "crates/windows" }
 gpui = { version = "0.2.2", default-features = false }
 raw-window-handle = "0.6"
@@ -23,6 +24,8 @@ async-channel = "2"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_Controls",
     "Win32_Security",
     "Win32_Security_Cryptography",
     "Win32_System_LibraryLoader",

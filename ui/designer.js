@@ -36,11 +36,14 @@ function library(query = "") {
 }
 const pill = (v) => `<span class="pill">${esc(v)}</span>`;
 function sketch(s) {
-  const p = s.inputParams || {},
-    o = s.outputParams || {};
+  const p = Object.fromEntries(Object.entries(s.inputParams || {}).map(([k, v]) => [
+    k.toLowerCase().replace(/\.var$/, ""), compactRef(k) ? V(v) : v,
+  ]));
+  const o = s.outputParams || {};
   const src = p.list ?? p.data ?? p.text ?? p.return ?? p.content ?? p.input;
   const to = unwrap(
-    o.output ?? o.value ?? o.matches ?? Object.entries(o).find(([key]) => outputApplies(s, key))?.[1],
+    param(o, "output") ?? param(o, "value") ?? param(o, "matches") ??
+      Object.entries(o).find(([key]) => outputApplies(s, key))?.[1],
   );
   const mode = spec(s)[3].operation?.[2]?.[unwrap(p.operation)];
   const from = src?.varKey ? pill(src.varKey) : typeof mode === "string" ? esc(mode) : "";
@@ -237,8 +240,16 @@ function editField(el) {
   const s = rows()[selected]?.s;
   if (!s) return;
   const k = el.dataset.field;
-  let value = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
-  if (k === "separator" && !el.dataset.var && !s.inputParams?.escapeSeparator)
+  let value = el.type === "checkbox" ? el.checked : el.value;
+  if (el.type === "number") {
+    try {
+      value = parseDocument(el.value || "0");
+    } catch (error) {
+      el.value = String(unwrap(param(s.inputParams, k)) ?? "");
+      return toast(error.message);
+    }
+  }
+  if (k === "separator" && !el.dataset.var && !unwrap(param(s.inputParams, "escapeSeparator")))
     value = value.replace(/\\r/g, "\r").replace(/\\n/g, "\n");
   change(
     () => {
@@ -251,10 +262,7 @@ function editField(el) {
         delete s.subProgram;
       } else {
         const out = el.dataset.direction === "out";
-        const params = (s[out ? "outputParams" : "inputParams"] ??= {});
-        const id = parameterKey(params, k);
-        if (out && !value) delete params[id];
-        else params[id] = !out && el.dataset.var ? V(value) : value;
+        setParam(s, k, !out && el.dataset.var ? V(value) : value, out);
       }
     },
     k !== "subProgram" && k !== fieldModes[op(s)]?.[0] && !(op(s) === "pdf" && k === "pageSize"),

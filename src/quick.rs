@@ -8,7 +8,8 @@ use gpui::{
     Context, Entity, EntityInputHandler, Focusable, FontWeight, KeyDownEvent, ScrollWheelEvent,
     Window, div, prelude::*, px, rgb,
 };
-use quicker_windows::bridge::{Action, Entry, Snapshot};
+use quicker_windows::bridge::{Action, Entry, Section, Snapshot};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 const KEYS: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="];
@@ -20,15 +21,34 @@ const LINE: u32 = 0xe0e6eb;
 const TINT: u32 = 0xebf8f5;
 const WHITE: u32 = 0xffffff;
 
+pub(crate) fn phonetic(s: &str) -> String {
+    use pinyin::ToPinyin;
+    let (mut full, mut initials) = (String::new(), String::new());
+    for ch in s.chars() {
+        if let Some(p) = ch.to_pinyin() {
+            full.push_str(p.plain());
+            if let Some(c) = p.plain().chars().next() {
+                initials.push(c);
+            }
+        } else if ch.is_ascii_alphanumeric() {
+            full.push(ch.to_ascii_lowercase());
+            initials.push(ch.to_ascii_lowercase());
+        }
+    }
+    format!("{full} {initials}")
+}
 struct Search {
     title: String,
     detail: String,
+    pages: Vec<String>,
 }
 impl Search {
     fn from_entry(entry: &Entry) -> Self {
         Self {
             title: entry.title.to_lowercase(),
-            detail: format!("{} {}", entry.detail, entry.key).to_lowercase(),
+            detail: format!("{} {} {}", entry.detail, entry.key, phonetic(&entry.title))
+                .to_lowercase(),
+            pages: vec![],
         }
     }
     fn rank(&self, query: &str) -> Option<usize> {
@@ -41,9 +61,17 @@ impl Search {
         if self.title.starts_with(query) {
             return Some(2);
         }
-        query
-            .split_whitespace()
-            .all(|term| self.title.contains(term) || self.detail.contains(term))
+        let matches = |term: &str| self.title.contains(term) || self.detail.contains(term);
+        if query.split_whitespace().all(matches) {
+            return Some(3);
+        }
+        self.pages
+            .iter()
+            .any(|page| {
+                query
+                    .split_whitespace()
+                    .all(|term| matches(term) || page.contains(term))
+            })
             .then_some(3)
     }
 }
@@ -120,6 +148,12 @@ pub(crate) fn badge(entry: &Entry) -> (&'static str, u32, u32) {
     }
 }
 
+struct Tab {
+    id: String,
+    name: String,
+    color: Option<u32>,
+    items: Vec<usize>,
+}
 #[derive(Default)]
 struct QuickState {
     index: Vec<Search>,
@@ -127,10 +161,83 @@ struct QuickState {
     cursor: usize,
     hovered: Option<usize>,
     query: String,
+    tabs: Vec<Tab>,
+    tab: usize,
 }
 impl QuickState {
+    fn populate(&mut self, entries: &[Entry], sections: Vec<Section>, remembered: Option<&str>) {
+        self.index = entries.iter().map(Search::from_entry).collect();
+        let slots: HashMap<_, _> = entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.key.as_str(), i))
+            .collect();
+        self.tabs = vec![Tab {
+            id: "all".into(),
+            name: "全部".into(),
+            color: None,
+            items: (0..entries.len()).collect(),
+        }];
+        for section in sections {
+            let items: Vec<_> = section
+                .keys
+                .iter()
+                .filter_map(|k| slots.get(k.as_str()).copied())
+                .collect();
+            if items.is_empty() {
+                continue;
+            }
+            let terms = format!(
+                "{} {}",
+                section.name.to_lowercase(),
+                phonetic(&section.name)
+            );
+            for &i in &items {
+                self.index[i].pages.push(terms.clone());
+            }
+            self.tabs.push(Tab {
+                id: section.id,
+                name: section.name,
+                color: section.color,
+                items,
+            });
+        }
+        // 分类页始终保留，首次执行出现「最近」时不会挤掉已选中的分类。
+        for (kind, name) in [
+            ("keys", "按键"),
+            ("open", "启动"),
+            ("text", "文本"),
+            ("flow", "组合"),
+        ] {
+            let items: Vec<_> = entries
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| (e.kind == kind && e.key != "builtin:ready").then_some(i))
+                .collect();
+            if !items.is_empty() && items.len() != entries.len() {
+                self.tabs.push(Tab {
+                    id: kind.into(),
+                    name: name.into(),
+                    color: None,
+                    items,
+                });
+            }
+        }
+        self.tab = remembered
+            .and_then(|id| self.tabs.iter().position(|t| t.id == id))
+            .or_else(|| self.tabs.iter().position(|t| t.id.starts_with("page:")))
+            .unwrap_or(0);
+        self.filter(String::new(), entries);
+    }
     fn filter(&mut self, query: String, entries: &[Entry]) {
-        self.results = matching(&self.index, &query);
+        self.results = if query.trim().is_empty() {
+            self.tabs
+                .get(self.tab)
+                .map(|t| t.items.clone())
+                .unwrap_or_default()
+        } else {
+            matching(&self.index, &query)
+        };
         self.cursor = self
             .results
             .iter()
@@ -153,10 +260,11 @@ pub struct Quick {
     state: QuickState,
     field: Entity<Field>,
     wheel: Option<Instant>,
+    last: HashMap<String, String>,
 }
 impl Quick {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let field = cx.new(|cx| Field::new("搜索名称、别名或动作 ID", cx));
+        let field = cx.new(|cx| Field::new("搜索全部动作 · 名称、拼音或别名", cx));
         cx.subscribe(&field, |this, field, _: &Edited, cx| {
             this.state.filter(field.read(cx).text(), &this.entries);
             cx.notify();
@@ -169,21 +277,51 @@ impl Quick {
             state: QuickState::default(),
             field,
             wheel: None,
+            last: HashMap::new(),
         }
     }
     pub fn show(&mut self, data: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
         self.epoch = data.epoch;
         self.app = data.app;
         self.entries = data.entries;
-        self.state.index = self.entries.iter().map(Search::from_entry).collect();
+        self.state.populate(
+            &self.entries,
+            data.sections,
+            self.last
+                .get(&self.app.to_ascii_lowercase())
+                .map(String::as_str),
+        );
         self.wheel = None;
-        self.clear(window, cx);
+        self.field.update(cx, |f, cx| f.set("", cx));
+        window.focus(&self.field.focus_handle(cx));
+        cx.notify();
+    }
+    fn select_tab(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(next) = self.state.tabs.get(tab) {
+            if self.last.len() >= 128 {
+                self.last.clear();
+            }
+            self.last
+                .insert(self.app.to_ascii_lowercase(), next.id.clone());
+            self.state.tab = tab;
+            self.clear(window, cx);
+        }
     }
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.field.update(cx, |f, cx| f.set("", cx));
         self.state.filter(String::new(), &self.entries);
         window.focus(&self.field.focus_handle(cx));
         cx.notify();
+    }
+    fn cycle(&mut self, direction: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let n = self.state.tabs.len();
+        if n > 0 {
+            self.select_tab(
+                (self.state.tab as isize + direction).rem_euclid(n as isize) as usize,
+                window,
+                cx,
+            );
+        }
     }
     fn go(&mut self, direction: isize, cx: &mut Context<Self>) {
         self.state.cursor = turn(self.state.cursor, self.state.results.len(), direction);
@@ -200,7 +338,7 @@ impl Quick {
     fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
-        if mods.control || mods.platform || mods.alt {
+        if (mods.control && key != "tab") || mods.platform || mods.alt {
             return;
         }
         // 输入法正在组合时，候选选择、提交与取消都交给输入法。
@@ -219,9 +357,13 @@ impl Quick {
                 }
             }
             "enter" if !ev.is_held => self.pick(self.state.cursor),
+            "tab" if mods.control || empty => {
+                self.cycle(if mods.shift { -1 } else { 1 }, window, cx)
+            }
             "tab" => self.go(if mods.shift { -1 } else { 1 }, cx),
             "pageup" => self.go(-1, cx),
             "pagedown" => self.go(1, cx),
+            "left" | "right" if !empty => return,
             "left" | "right" | "up" | "down" if !mods.shift => {
                 let step = match key {
                     "left" => -1,
@@ -335,6 +477,91 @@ impl Quick {
                     .text_color(rgb(if available { INK } else { 0x8b97a1 }))
                     .child(name_label),
             )
+    }
+    fn tabs(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let state = &self.state;
+        let mut bar = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .h(px(42.))
+            .pt(px(8.))
+            .gap(px(5.));
+        if !state.query.trim().is_empty() {
+            return bar
+                .child(icon("search", 15., ACCENT))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_color(rgb(SUBTLE))
+                        .child(format!("跨页搜索  ·  {} 个动作", state.results.len())),
+                )
+                .child(
+                    div()
+                        .id("clear-search")
+                        .px(px(9.))
+                        .py(px(5.))
+                        .rounded(px(7.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(0xe6edf1)))
+                        .text_color(rgb(ACCENT))
+                        .child("返回当前页  Esc")
+                        .on_click(cx.listener(|s, _, w, cx| s.clear(w, cx))),
+                );
+        }
+        let n = state.tabs.len();
+        let start = state.tab.saturating_sub(1).min(n.saturating_sub(4));
+        for (i, t) in state.tabs.iter().enumerate().skip(start).take(4) {
+            let selected = i == state.tab;
+            let fg = if selected { ACCENT } else { SUBTLE };
+            bar = bar.child(
+                div()
+                    .id(("category", i))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(29.))
+                    .px(px(10.))
+                    .max_w(px(if n > 4 { 86. } else { 101. }))
+                    .min_w(px(0.))
+                    .gap(px(5.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .text_color(rgb(fg))
+                    .when(selected, |s| {
+                        s.bg(rgb(0xd8f1eb)).font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!selected, |s| s.hover(|s| s.bg(rgb(0xe7ecf1))))
+                    .on_click(cx.listener(move |s, _, w, cx| s.select_tab(i, w, cx)))
+                    .when_some(t.color, |s, color| {
+                        s.child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(color)))
+                    })
+                    .child(div().truncate().child(t.name.clone()))
+                    .when(i == 0, |s| {
+                        s.child(div().text_size(px(11.)).child(t.items.len().to_string()))
+                    }),
+            );
+        }
+        if n > 4 {
+            bar = bar.child(div().flex_1());
+            for (dir, glyph) in [(-1, "chevron-left"), (1, "chevron-right")] {
+                bar = bar.child(
+                    div()
+                        .id(("cycle", (dir + 1) as usize))
+                        .flex_none()
+                        .size(px(26.))
+                        .rounded(px(7.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(0xe7ecf1)))
+                        .child(icon(glyph, 15., SUBTLE))
+                        .on_click(cx.listener(move |s, _, w, cx| s.cycle(dir, w, cx))),
+                );
+            }
+        }
+        bar
     }
     fn page_button(&self, direction: isize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let enabled = self.state.total() > 1;
@@ -512,7 +739,7 @@ impl Render for Quick {
                 format!("{} · 暂不可用", a.title)
             }
         } else if state.query.is_empty() {
-            "数字键执行    ·    滚轮翻页".to_owned()
+            "数字键执行   ·   Tab 换组   ·   滚轮翻页".to_owned()
         } else {
             format!("{} 个匹配    ·    回车执行", state.results.len())
         };
@@ -548,15 +775,12 @@ impl Render for Quick {
             .flex()
             .flex_col()
             .px(px(14.))
-            .rounded(px(16.))
             .bg(rgb(0xf6f8fa))
-            .border_1()
-            .border_color(rgb(0xd6dfe6))
             .font_family("Microsoft YaHei UI")
             .text_color(rgb(INK))
             .text_size(px(13.))
             .capture_key_down(cx.listener(Self::key))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, w, cx| {
                 let delta = event.delta.pixel_delta(px(20.)).y;
                 if delta != px(0.)
                     && this
@@ -564,12 +788,20 @@ impl Render for Quick {
                         .is_none_or(|at| at.elapsed() >= Duration::from_millis(130))
                 {
                     this.wheel = Some(Instant::now());
-                    this.go(if delta < px(0.) { 1 } else { -1 }, cx);
+                    let dir = if delta < px(0.) { 1 } else { -1 };
+                    if this.state.query.is_empty()
+                        && (event.modifiers.shift || this.state.total() == 1)
+                    {
+                        this.cycle(dir, w, cx);
+                    } else {
+                        this.go(dir, cx);
+                    }
                 }
                 cx.stop_propagation();
             }))
             .child(header)
             .child(search)
+            .child(self.tabs(cx))
             .child(grid)
             .child(footer)
     }
@@ -599,20 +831,81 @@ mod tests {
             Search {
                 title: "新建".into(),
                 detail: "open calc".into(),
+                pages: vec![],
             },
             Search {
                 title: "计算器".into(),
                 detail: "calc jsq".into(),
+                pages: vec![],
             },
             Search {
                 title: "calc".into(),
                 detail: "".into(),
+                pages: vec![],
             },
         ];
         assert_eq!(matching(&index, ""), [0, 1, 2]);
         assert_eq!(matching(&index, "CALC"), [2, 0, 1]);
         assert_eq!(matching(&index, "计  JSQ"), [1]);
         assert!(matching(&index, "missing").is_empty());
+    }
+    #[test]
+    fn sections_restore_by_identity_filter_across_pages_and_reset_selection() {
+        let entries: Vec<_> = (0..15)
+            .map(|n| Entry {
+                key: format!("local:{n}"),
+                title: if n == 14 {
+                    "会议签名".into()
+                } else {
+                    format!("动作 {n}")
+                },
+                detail: String::new(),
+                kind: "text".into(),
+                available: true,
+            })
+            .collect();
+        let pages = vec![
+            Section {
+                id: "page:word.exe:工作".into(),
+                name: "工作".into(),
+                keys: vec!["local:14".into(), "local:0".into()],
+                color: None,
+            },
+            Section {
+                id: "next:account:_global:g".into(),
+                name: "全局".into(),
+                keys: vec!["local:0".into(), "local:8".into()],
+                color: None,
+            },
+            Section {
+                id: "lost".into(),
+                name: "失效".into(),
+                keys: vec!["other".into()],
+                color: None,
+            },
+        ];
+        let mut state = QuickState::default();
+        state.populate(&entries, pages.clone(), None);
+        assert_eq!(state.results, [14, 0]);
+        assert_eq!(state.tabs.len(), 3);
+        state.tab = 0;
+        state.filter(String::new(), &entries);
+        state.cursor = 13;
+        state.hovered = Some(13);
+        state.populate(&entries, pages, Some("next:account:_global:g"));
+        assert_eq!(state.cursor, 0);
+        assert_eq!(state.hovered, None);
+        assert_eq!(state.results, [0, 8]);
+        for query in ["hyqm", "huiyiqianming", "工作 签名"] {
+            state.filter(query.into(), &entries);
+            assert_eq!(state.results, [14]);
+        }
+        state.filter("工作 全局".into(), &entries);
+        assert!(state.results.is_empty());
+        state.filter(String::new(), &entries);
+        assert_eq!(state.results, [0, 8]);
+        state.populate(&entries, vec![], Some("next:account:_global:g"));
+        assert_eq!(state.results.len(), 15);
     }
     #[test]
     fn pagination_wraps_and_digits_only_apply_to_an_empty_query() {

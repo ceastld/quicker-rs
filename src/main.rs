@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod editor;
+mod frame;
 mod icons;
 mod panel;
 mod shell;
@@ -84,12 +85,12 @@ fn start(
                     appears_transparent: true,
                     ..Default::default()
                 }),
-                kind: WindowKind::PopUp,
+                kind: WindowKind::Normal,
                 focus: false,
                 show: false,
                 is_resizable: false,
                 is_minimizable: false,
-                is_movable: false,
+                is_movable: true,
                 ..Default::default()
             },
             |_, cx| cx.new(|cx| Panel::new(store.config.clone(), cx)),
@@ -104,6 +105,7 @@ fn start(
         })
         .map_err(|e| e.to_string())?
         .ok_or("找不到面板窗口")?;
+    frame::configure(hwnd, true);
     let (tx, rx) = async_channel::unbounded();
     let mut shell = Shell::install(hwnd, tx)?;
     let loaded = store.reload();

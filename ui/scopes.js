@@ -28,7 +28,7 @@ function switchScope(index) {
   $("#canvas").scrollTop = 0;
 }
 function callKey(step) {
-  return unwrap(step.inputParams?.subProgram ?? step.inputParams?.subprogram ?? step.subProgram) || "";
+  return unwrap(param(step.inputParams, "subProgram") ?? step.subProgram) || "";
 }
 function findProgram(key) {
   const id = String(key).toLowerCase();
@@ -58,9 +58,9 @@ function editProgram(sub) {
       change(() => {
         if (sub) {
           visitCalls(sub, (step) => {
-            (step.inputParams ??= {}).subProgram = sub.id || name;
-            delete step.inputParams.subprogram;
-            delete step.subProgram;
+            if (step.subProgram != null && param(step.inputParams, "subProgram") == null)
+              step.subProgram = sub.id || name;
+            else setParam(step, "subProgram", sub.id || name);
           });
           sub.name = name;
         } else {
@@ -109,10 +109,6 @@ function callSpec(step) {
   }
   return [name, icon, color, inputs, { ...outputs, ...success }];
 }
-function parameterKey(params, key) {
-  return Object.keys(params || {}).find((k) => k.toLowerCase() === key.toLowerCase()) ?? key;
-}
-const param = (params, key) => params?.[parameterKey(params, key)];
 const variableType = (def) =>
   def[3] ?? (typeof def[1] === "number" ? 1 : typeof def[1] === "boolean" ? 2 : 0);
 function suggestedVariable(def) {
@@ -153,46 +149,58 @@ function runnerScope(frame) {
 function variable(i, binding) {
   const old = body().variables[i];
   const suggested = binding?.suggested || "";
+  const originalType = String(old?.type ?? binding?.type ?? 0);
+  const types = Object.hasOwn(kinds, originalType) ? kinds : { ...kinds, [originalType]: originalType };
+  const flag = (v) => v === true || v === 1 || v === "true";
+  const originalValue = readable(old?.defaultValue).replace(/\r\n?/g, "\n");
   show(
     old ? "编辑变量" : "新建变量",
     `<label>名称<input id="varname" maxlength="64" required value="${esc(old?.key ?? suggested)}" ${old ? "readonly" : ""}></label>
-    <label>类型<select id="vartype">${options(kinds, old?.type ?? binding?.type ?? 0)}</select></label>
-    <label>默认值<textarea id="vardefault" rows="2" spellcheck="false">${esc(readable(old?.defaultValue))}</textarea></label>
+    <label>类型<select id="vartype">${options(types, originalType)}</select></label>
+    <label>默认值<textarea id="vardefault" rows="2" spellcheck="false"></textarea></label>
     <small>列表、词典和表格填写 JSON，未设置时留空。默认值会随动作导出。</small>
-    <label class="toggle">用作输入<input type="checkbox" id="isin" ${old?.isInput ? "checked" : ""}></label>
-    <label class="toggle">用作输出<input type="checkbox" id="isout" ${old?.isOutput ? "checked" : ""}></label>`,
+    <label class="toggle">用作输入<input type="checkbox" id="isin" ${flag(old?.isInput) ? "checked" : ""}></label>
+    <label class="toggle">用作输出<input type="checkbox" id="isout" ${flag(old?.isOutput) ? "checked" : ""}></label>`,
     () => {
-      const key = $("#varname").value.trim(),
-        type = Number($("#vartype").value);
+      const key = old?.key ?? $("#varname").value.trim();
+      const nextType = $("#vartype").value;
+      const type = Number(nextType);
       if (!key || body().variables.some((v) => v !== old && v.key.toLowerCase() === key.toLowerCase()))
         throw Error("请输入不重复的变量名");
-      const v = { ...old, key, type, isInput: $("#isin").checked, isOutput: $("#isout").checked };
+      const v = { ...old, key };
+      if (!old || nextType !== originalType) v.type = type;
+      if (!old || flag(old.isInput) !== $("#isin").checked) v.isInput = $("#isin").checked;
+      if (!old || flag(old.isOutput) !== $("#isout").checked) v.isOutput = $("#isout").checked;
       const raw = $("#vardefault").value;
-      delete v.defaultValue;
-      if (raw !== "") {
+      // 切换输入输出标记不应顺带更改默认值的 JSON 类型、换行或整数精度。
+      if (raw !== originalValue || nextType !== originalType) {
         if (
+          raw !== "" &&
           [1, 12].includes(type) &&
           (!Number.isFinite(Number(raw)) || (type === 12 && !Number.isSafeInteger(Number(raw))))
         )
           throw Error("默认值需要有效数字");
-        if (type === 2 && !/^(true|false|1|0)$/i.test(raw)) throw Error("布尔值请填写 true 或 false");
-        if ([4, 10, 13].includes(type)) {
-          const parsed = JSON.parse(raw);
+        if (!raw) delete v.defaultValue;
+        else if (type === 2 && !/^(true|false|1|0)$/i.test(raw)) throw Error("布尔值请填写 true 或 false");
+        else if ([4, 10, 13].includes(type)) {
+          const parsed = parseDocument(raw);
           if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) === (type === 10))
             throw Error(type === 10 ? "词典需要 JSON 对象" : "请使用 JSON 数组");
           v.defaultValue = parsed;
         } else v.defaultValue = raw;
       }
       change(() => {
-        if (old) body().variables[i] = v;
-        else body().variables.push(v);
+        if (old) {
+          if (layouts.has(old)) layouts.set(v, layouts.get(old));
+          body().variables[i] = v;
+        } else body().variables.push(v);
         if (binding) {
           const { step, key: field, out } = binding;
-          const target = (step[out ? "outputParams" : "inputParams"] ??= {});
-          target[parameterKey(target, field)] = out ? key : V(key);
+          setParam(step, field, out ? key : V(key), out);
         }
       });
     },
   );
+  $("#vardefault").value = originalValue;
   if (!old) $("#varname").select();
 }
