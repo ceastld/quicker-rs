@@ -13,6 +13,8 @@ pub struct Field {
     focus: FocusHandle,
     placeholder: SharedString,
     value: String,
+    secret: bool,
+    password_error: Option<&'static str>,
     anchor: usize,
     cursor: usize,
     marked: Option<Range<usize>>,
@@ -75,6 +77,21 @@ bindings! {
     "tab"=>FocusNext:Tab(false), "shift-tab"=>FocusPrev:Tab(true),
 }
 
+// 只剔除粘贴时意外带入的首尾空白。不能截断、拼接多行或把无效输入视为沿用旧值。
+fn password_input(text: &str, retained: usize, paste: bool) -> Result<&str, &'static str> {
+    let value = if paste { text.trim() } else { text };
+    if paste && value.is_empty() {
+        return Err("未粘贴密钥，请复制有效文本后重试。");
+    }
+    if !value.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("密钥只接受可见 ASCII 字符，不能包含空格或换行。");
+    }
+    if value.len().saturating_add(retained) > 8192 {
+        return Err("密钥不能超过 8192 个字符。");
+    }
+    Ok(value)
+}
+
 fn single_line(value: &str) -> String {
     value
         .replace("\r\n", " ")
@@ -123,11 +140,19 @@ fn destination(text: &str, at: usize, motion: Motion) -> usize {
 }
 
 impl Field {
+    pub fn password(placeholder: &str, cx: &mut Context<Self>) -> Self {
+        Self {
+            secret: true,
+            ..Self::new(placeholder, cx)
+        }
+    }
     pub fn new(placeholder: &str, cx: &mut Context<Self>) -> Self {
         Self {
             focus: cx.focus_handle().tab_stop(true),
             placeholder: placeholder.to_owned().into(),
             value: String::new(),
+            secret: false,
+            password_error: None,
             anchor: 0,
             cursor: 0,
             marked: None,
@@ -140,8 +165,23 @@ impl Field {
         self.value.clone()
     }
 
+    pub fn password_value(&self) -> Result<&str, &'static str> {
+        debug_assert!(self.secret);
+        if let Some(reason) = self.password_error {
+            return Err(reason);
+        }
+        Ok(&self.value)
+    }
+
+    fn reject_password(&mut self, reason: &'static str, cx: &mut Context<Self>) {
+        self.password_error = Some(reason);
+        cx.emit(Edited);
+        cx.notify();
+    }
+
     /// 由外部切换记录时设置，避免向订阅者回送一次用户编辑事件。
     pub fn set(&mut self, value: &str, cx: &mut Context<Self>) {
+        self.password_error = None;
         self.value = single_line(value);
         self.cursor = self.value.len();
         self.anchor = self.cursor;
@@ -162,8 +202,18 @@ impl Field {
         selection: Option<Range<usize>>,
         cx: &mut Context<Self>,
     ) {
-        let s = single_line(value);
-        let changed = self.value[range.clone()] != s;
+        if self.secret
+            && let Err(message) = password_input(value, self.value.len() - range.len(), false)
+        {
+            self.reject_password(message, cx);
+            return;
+        }
+        let s = if self.secret {
+            std::borrow::Cow::Borrowed(value)
+        } else {
+            std::borrow::Cow::Owned(single_line(value))
+        };
+        let changed = self.password_error.take().is_some() || self.value[range.clone()] != *s;
         let start = range.start;
         let end = start + s.len();
         self.value.replace_range(range, &s);
@@ -205,7 +255,7 @@ impl Field {
                 self.anchor = 0;
                 self.cursor = self.value.len()
             }
-            Copy | Cut if !selected.is_empty() => {
+            Copy | Cut if !self.secret && !selected.is_empty() => {
                 cx.write_to_clipboard(ClipboardItem::new_string(
                     self.value[selected.clone()].into(),
                 ));
@@ -214,7 +264,19 @@ impl Field {
                 }
             }
             Paste => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                let text = cx.read_from_clipboard().and_then(|item| item.text());
+                if self.secret {
+                    let input = password_input(
+                        text.as_deref().unwrap_or_default(),
+                        self.value.len() - selected.len(),
+                        true,
+                    );
+                    return match input {
+                        Ok(value) => self.replace(selected, value, false, None, cx),
+                        Err(message) => self.reject_password(message, cx),
+                    };
+                }
+                if let Some(text) = text {
                     return self.replace(selected, &text, false, None, cx);
                 }
             }
@@ -290,6 +352,9 @@ impl EntityInputHandler for Field {
     ) -> Option<String> {
         let range = bytes(&self.value, r);
         *actual = Some(units(&self.value, range.clone()));
+        if self.secret {
+            return Some("*".repeat(range.len()));
+        }
         Some(self.value[range].to_owned())
     }
     fn selected_text_range(
@@ -376,6 +441,8 @@ impl Field {
         let focused = self.focus.is_focused(window);
         let (label, color) = if self.value.is_empty() {
             (self.placeholder.clone(), 0x8795a5)
+        } else if self.secret {
+            (SharedString::from("*".repeat(self.value.len())), 0x203143)
         } else {
             (SharedString::from(self.value.clone()), 0x203143)
         };
@@ -486,6 +553,20 @@ impl Render for Field {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn password_paste_trims_only_boundary_whitespace_and_reports_invalid_data() {
+        assert_eq!(
+            password_input("  token-123\r\n", 0, true).unwrap(),
+            "token-123"
+        );
+        for s in ["", " \n", "ab cd", "ab\ncd", "ab\0cd", "密钥"] {
+            assert!(password_input(s, 0, true).is_err());
+        }
+        assert!(password_input("x", 8191, true).is_ok());
+        assert!(password_input("xy", 8191, true).is_err());
+        assert!(password_input("", 0, false).is_ok());
+        assert!(password_input(" ", 0, false).is_err());
+    }
     #[test]
     fn composition_and_selection_use_utf16() {
         let text = "甲🧪中A";

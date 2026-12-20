@@ -34,6 +34,7 @@ fn launch(app: &App) -> Result<Client, String> {
     let mut child = Process::new(path)
         .arg("--pipe")
         .arg(std::process::id().to_string())
+        .arg(&app.dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -132,14 +133,7 @@ impl App {
             if panel && (c.plan.is_none() || matches!(c.plan, Some(Plan::Panel))) {
                 return;
             }
-            if panel && key.starts_with("file:") && !self.catalog.file_matches(key, app) {
-                return;
-            }
-            if panel
-                && let Some(Plan::Basic(a)) = &c.plan
-                && !a.app.is_empty()
-                && !a.app.eq_ignore_ascii_case(app)
-            {
+            if panel && !self.catalog.matches_app(key, app) {
                 return;
             }
             let kind = match &c.plan {
@@ -191,6 +185,23 @@ impl App {
             for c in &self.catalog.list {
                 add(&c.key)
             }
+            for b in &self.cfg.bindings {
+                if seen.insert(b.target.clone()) {
+                    entries.push(Entry {
+                        key: b.target.clone(),
+                        title: format!("未加载的动作 · {}", b.trigger),
+                        detail: "来源账号已退出或动作已移除。可以删除旧绑定，或重新加载动作。"
+                            .into(),
+                        kind: "missing".into(),
+                        available: false,
+                    });
+                }
+            }
+        }
+        if panel && let Some(cfg) = &self.catalog.local {
+            let pins: std::collections::HashMap<_, _> =
+                cfg.pinned.iter().enumerate().map(|(n, k)| (k, n)).collect();
+            entries.sort_by_key(|e| pins.get(&e.key).copied().unwrap_or(usize::MAX));
         }
         entries
     }
@@ -224,6 +235,23 @@ impl App {
             .map(|i| self.catalog.list[i].key.clone())
             .unwrap_or_default();
         Snapshot {
+            local: if view == View::Panel {
+                Default::default()
+            } else {
+                self.catalog
+                    .local
+                    .as_ref()
+                    .into_iter()
+                    .flat_map(|l| &l.actions)
+                    .map(|a| (a.key(), a.clone()))
+                    .collect()
+            },
+            pinned: self
+                .catalog
+                .local
+                .as_ref()
+                .map(|l| l.pinned.clone())
+                .unwrap_or_default(),
             view,
             epoch: self.surface.epoch,
             account,
@@ -315,12 +343,25 @@ impl App {
                 return Ok(());
             }
             _ if self.is_picking() => return Err("请先打开管理页".into()),
-            Action::Import => result = self.import_file(self.ui.file()),
+            Action::Import => {
+                if let Some(file) = self.ui.file() {
+                    result = self.add_flow(file)?
+                }
+            }
+            Action::Local(was, item) => {
+                result = self.edit_local(was.map(|a| *a), item.map(|a| *a))?
+            }
+            Action::Pin(key, on) => {
+                self.pin(&key, on)?;
+            }
             Action::Save(original, value) => {
                 let mut cfg = self.cfg.clone();
                 let choice = self.catalog.get(&value.target).ok_or("请先选择动作")?;
                 if choice.plan.is_none() {
                     return Err(choice.detail.clone());
+                }
+                if !self.catalog.matches_app(&value.target, &value.app) {
+                    return Err("请将生效范围设为动作限定的应用。".into());
                 }
                 if !value.param.is_empty() && !matches!(choice.plan, Some(Plan::Flow(..))) {
                     return Err("仅组合动作接受参数".into());
@@ -400,6 +441,54 @@ mod tests {
         app.handle_ui(std::process::id(), Some(Command { epoch, action }))
     }
 
+    #[test]
+    fn unavailable_targets_can_be_unbound_and_local_scopes_are_enforced() {
+        fixture(|app, rx, root| {
+            app.set_paused(true).unwrap();
+            let missing = Binding {
+                target: "next:deleted:abc".into(),
+                app: String::new(),
+                param: String::new(),
+                trigger: "Ctrl+Alt+F22".into(),
+            };
+            app.persist(Config {
+                bindings: vec![missing.clone()],
+            })
+            .unwrap();
+            app.open_ui(View::Manage).unwrap();
+            let state = rx.try_recv().unwrap();
+            assert!(
+                state
+                    .entries
+                    .iter()
+                    .any(|e| e.key == missing.target && !e.available)
+            );
+            send(app, state.epoch, Action::Remove(missing)).unwrap();
+            assert!(app.cfg.bindings.is_empty());
+            let path = root.join("test.json");
+            fs::write(&path, r#"{"steps":[{"stepRunnerKey":"sys:comment"}]}"#).unwrap();
+            app.add_flow(path.to_string_lossy().into_owned()).unwrap();
+            let item = app.catalog.local.as_ref().unwrap().actions[0].clone();
+            let mut scoped = item.clone();
+            scoped.app = "notepad.exe".into();
+            app.edit_local(Some(item), Some(scoped.clone())).unwrap();
+            let mut b = Binding {
+                target: scoped.key(),
+                app: String::new(),
+                param: String::new(),
+                trigger: "Ctrl+Alt+F22".into(),
+            };
+            assert!(send(app, state.epoch, Action::Save(None, b.clone())).is_err());
+            b.app = "NOTEPAD.EXE".into();
+            send(app, state.epoch, Action::Save(None, b.clone())).unwrap();
+            let key = crate::bindings::Trigger::parse(&b.trigger).unwrap();
+            assert!(app.catalog.resolve(&app.cfg, key, "notepad.exe").is_some());
+            assert!(app.catalog.resolve(&app.cfg, key, "other.exe").is_none());
+            let mut revised = scoped.clone();
+            revised.app = "other.exe".into();
+            assert!(app.edit_local(Some(scoped), Some(revised)).is_err());
+        });
+    }
     #[test]
     fn deferred_panel_requires_success_and_active_token() {
         fixture(|app, rx, _| {

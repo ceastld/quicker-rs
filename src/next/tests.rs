@@ -301,3 +301,32 @@ fn corrupt_action_state_does_not_keep_a_session_alive() {
     assert!(!path.exists());
     assert!(feedback.contains("状态未清除"));
 }
+
+#[test]
+fn nested_next_actions_keep_text_literal_and_resolve_ordinary_actions_before_preflight() {
+    use quicker_engine::{Event, MemoryHost, Options};
+    let mut data = sample();
+    data.items[1].content=json!({"operationType":"Input.SendText","operationPayload":{"text":"$=not_a_function({data})"}}).to_string();
+    data.items[3].content =
+        json!({"operationType":"Input.SendKeys","operationPayload":{"keys":"^(ab){ENTER 2}"}})
+            .to_string();
+    let calls=["b","c","d"].map(|id|json!({"stepRunnerKey":"sys:runaction","inputParams":{"type":"StartAction","actionId":id,"wait":true}}));
+    data.items[0].content =
+        json!({"operationType":"xAction","operationPayload":{"steps":calls}}).to_string();
+    let lib = Library::compile(&data);
+    assert_eq!(
+        lib.actions[0].flow.as_deref(),
+        Some("a"),
+        "{}",
+        lib.actions[0].operation
+    );
+    let result = lib
+        .engine
+        .run("a", &Options::default(), &mut MemoryHost::default())
+        .unwrap();
+    assert!(
+        matches!(&result.events[..],[Event::Text{text,..}, Event::OpenUrl{url},Event::SendKeys{keys}] if text=="$=not_a_function({data})"&&url=="https://example.invalid/"&&keys=="^(ab){ENTER 2}")
+    );
+    assert_eq!(result.steps, 6);
+    assert!(lib.actions[4].flow.is_none());
+}

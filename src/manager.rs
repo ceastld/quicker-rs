@@ -12,6 +12,8 @@ use gpui::{
 use quicker_windows::bridge::{Action, Binding, Entry, Snapshot, View};
 use std::collections::HashSet;
 
+mod local;
+mod model;
 const INK: u32 = 0x192b39;
 const SUB: u32 = 0x637687;
 const ACCENT: u32 = 0x087f70;
@@ -22,7 +24,7 @@ const WHITE: u32 = 0xffffff;
 const TABS: [(&str, &str); 4] = [
     ("grid", "全部动作"),
     ("keyboard", "已绑定"),
-    ("folder", "本地文件"),
+    ("folder", "本地动作"),
     ("cloud", "Next 动作"),
 ];
 
@@ -81,7 +83,7 @@ fn tile(e: &Entry, sz: f32) -> Div {
 fn choice(tab: usize, e: &Entry, bound: bool) -> bool {
     match tab {
         1 => bound,
-        2 => e.key.starts_with("file:"),
+        2 => e.key.starts_with("file:") || e.key.starts_with("local:"),
         3 => e.key.starts_with("next:"),
         _ => true,
     }
@@ -111,11 +113,14 @@ fn set(field: &Entity<Field>, s: &str, cx: &mut Context<Manager>) {
     field.update(cx, |v, cx| v.set(s, cx))
 }
 pub struct Manager {
+    draft: Option<local::Draft>,
+    profile: std::path::PathBuf,
+    model: Option<Entity<model::Editor>>,
     data: Option<Snapshot>,
     tab: usize,
     key: String,
     edit: Option<Binding>,
-    pending: Option<String>,
+    pending: Option<Binding>,
     focus: FocusHandle,
     search: Entity<Field>,
     trigger: Entity<Field>,
@@ -130,7 +135,7 @@ pub struct Manager {
 }
 const PAGE: usize = 8;
 impl Manager {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(profile: std::path::PathBuf, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| Field::new("搜索名称、别名或动作 ID", cx));
         cx.subscribe(&search, |s, _, _: &Edited, cx| {
             s.page = 0;
@@ -139,6 +144,9 @@ impl Manager {
         })
         .detach();
         Self {
+            profile,
+            model: None,
+            draft: None,
             data: None,
             tab: 0,
             key: String::new(),
@@ -196,13 +204,20 @@ impl Manager {
                 .first()
                 .map(|i| d.entries[*i].key.clone())
                 .unwrap_or_default();
+            let draft = self.draft.take();
             self.select(k, 0, cx);
+            self.draft = draft;
         }
     }
     fn edit(&mut self, b: Option<Binding>, cx: &mut Context<Self>) {
         self.recording = false;
         set(&self.trigger, b.as_ref().map_or("", |v| &v.trigger), cx);
-        set(&self.process, b.as_ref().map_or("", |v| &v.app), cx);
+        let scope = self
+            .data
+            .as_ref()
+            .and_then(|d| d.local.get(&self.key))
+            .map_or("", |v| v.app.as_str());
+        set(&self.process, b.as_ref().map_or(scope, |v| &v.app), cx);
         set(&self.param, b.as_ref().map_or("", |v| &v.param), cx);
         self.edit = b;
         self.remove = false;
@@ -210,6 +225,7 @@ impl Manager {
         cx.notify()
     }
     fn select(&mut self, key: String, n: usize, cx: &mut Context<Self>) {
+        self.draft = None;
         let b = self
             .data
             .as_ref()
@@ -219,6 +235,8 @@ impl Manager {
         self.edit(b, cx)
     }
     fn tab(&mut self, tab: usize, cx: &mut Context<Self>) {
+        self.draft = None;
+        self.dismiss(cx);
         self.tab = tab;
         self.page = 0;
         self.key.clear();
@@ -232,9 +250,13 @@ impl Manager {
         let selected = d.selected.clone();
         let first = self.data.is_none();
         self.data = Some(d);
-        if view == View::Imported {
+        if matches!(view, View::Imported | View::LocalSaved) {
             self.tab(2, cx);
-            self.select(selected, 0, cx)
+            self.select(selected, 0, cx);
+            self.notice = Some((status.clone(), false));
+        } else if view == View::LocalRemoved {
+            self.tab(2, cx);
+            self.notice = Some((status.clone(), false));
         }
         if view == View::Manage {
             window.focus(&self.focus);
@@ -243,6 +265,14 @@ impl Manager {
             self.remove = false;
         }
         self.filter(cx);
+        if let Some(d) = &self.data
+            && let Some(i) = self
+                .indices
+                .iter()
+                .position(|i| d.entries[*i].key == self.key)
+        {
+            self.page = i / PAGE;
+        }
         if view == View::Saved {
             let key = self.key.clone();
             let i = self
@@ -252,7 +282,7 @@ impl Manager {
                     d.bindings
                         .iter()
                         .filter(|b| b.target == key)
-                        .position(|b| Some(&b.trigger) == self.pending.as_ref())
+                        .position(|b| Some(b) == self.pending.as_ref())
                 })
                 .unwrap_or_default();
             self.select(key, i, cx);
@@ -270,6 +300,13 @@ impl Manager {
     }
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(data) = &self.data else { return };
+        if !data
+            .entries
+            .iter()
+            .any(|e| e.key == self.key && e.available)
+        {
+            return;
+        }
         let value = Binding {
             target: self.key.clone(),
             trigger: self.trigger.read(cx).text().trim().into(),
@@ -281,7 +318,7 @@ impl Manager {
             cx.notify();
             return;
         }
-        self.pending = Some(value.trigger.clone());
+        self.pending = Some(value.clone());
         send(data.epoch, Action::Save(self.edit.clone(), value));
     }
     fn record(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -316,6 +353,24 @@ impl Manager {
         cx.stop_propagation()
     }
     fn key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draft.is_some() {
+            match ev.keystroke.key.as_str() {
+                "escape" => {
+                    self.close_draft(cx);
+                    window.focus(&self.focus);
+                }
+                "s" if ev.keystroke.modifiers.control => self.save_draft(cx),
+                _ => {}
+            }
+            return;
+        }
+        if self.model.is_some() {
+            if ev.keystroke.key == "escape" {
+                self.dismiss(cx);
+                window.focus(&self.focus);
+            }
+            return;
+        }
         let Some(d) = &self.data else { return };
         match ev.keystroke.key.as_str() {
             "escape" if self.remove => {
@@ -328,6 +383,7 @@ impl Manager {
                 cx.notify()
             }
             "escape" => send(d.epoch, Action::Hide),
+            "n" if ev.keystroke.modifiers.control => self.begin_draft(None, window, cx),
             "f" if ev.keystroke.modifiers.control => window.focus(&self.search.focus_handle(cx)),
             "s" if ev.keystroke.modifiers.control => self.save(cx),
             _ => {}
@@ -366,7 +422,7 @@ impl Manager {
             .child(brand)
             .child(muted("动作库").ml(px(12.)).mt(px(9.)).mb(px(11.)));
         for (i, &(name, title)) in TABS.iter().enumerate() {
-            let active = self.tab == i;
+            let active = self.model.is_none() && self.tab == i;
             let fg = if active { ACCENT } else { 0x465c6d };
             s = s.child(
                 row()
@@ -416,6 +472,31 @@ impl Manager {
                 .child(icon("arrow-up-right", 14., SUB))
                 .on_click(move |_, _, _| send(ep, Action::Studio)),
         )
+        .child(
+            row()
+                .id("model-settings")
+                .gap(px(10.))
+                .px(px(12.))
+                .h(px(40.))
+                .rounded(px(8.))
+                .text_color(rgb(0x465c6d))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(0xeaf0f4)))
+                .when(self.model.is_some(), |s| {
+                    s.bg(rgb(TINT)).text_color(rgb(ACCENT))
+                })
+                .child(icon("bolt", 17., 0x465c6d))
+                .child("模型设置")
+                .on_click(cx.listener(|s, _, w, cx| {
+                    if s.model.is_none() {
+                        s.draft = None;
+                        s.recording = false;
+                        s.model = Some(cx.new(|cx| model::Editor::new(s.profile.clone(), cx)));
+                        w.focus(&s.focus);
+                        cx.notify();
+                    }
+                })),
+        )
         .child(div().flex_1())
         .child(
             row()
@@ -463,6 +544,11 @@ impl Manager {
         )
     }
 
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.model = None;
+        self.recording = false;
+        cx.notify();
+    }
     fn library(&self, d: &Snapshot, cx: &mut Context<Self>) -> Div {
         let ep = d.epoch;
         let mut body = col()
@@ -478,6 +564,21 @@ impl Manager {
                     .gap(px(8.))
                     .px(px(3.))
                     .child(div().flex_1().min_w(px(0.)).child(self.search.clone()))
+                    .child(
+                        row()
+                            .id("create-local")
+                            .cursor_pointer()
+                            .rounded(px(8.))
+                            .h(px(38.))
+                            .gap(px(4.))
+                            .px(px(11.))
+                            .text_color(rgb(WHITE))
+                            .bg(rgb(ACCENT))
+                            .hover(|s| s.bg(rgb(0x05695e)))
+                            .on_click(cx.listener(|v, _, w, cx| v.begin_draft(None, w, cx)))
+                            .child(icon("plus", 16., WHITE))
+                            .child("新建"),
+                    )
                     .child(
                         row()
                             .id("import")
@@ -528,6 +629,9 @@ impl Manager {
                         })
                         .child(label(e)),
                 );
+            if d.pinned.contains(&e.key) {
+                item = item.child(icon("pin", 14., ACCENT))
+            }
             if let Some(first) = b.first() {
                 item = item
                     .child(token(first.trigger.clone()))
@@ -630,6 +734,9 @@ impl Manager {
             .h_full()
             .border_l_1()
             .border_color(rgb(LINE));
+        if let Some(draft) = &self.draft {
+            return self.local_form(content, draft, cx);
+        }
         let Some(e) = d.entries.iter().find(|e| e.key == self.key) else {
             return content
                 .justify_center()
@@ -643,10 +750,12 @@ impl Manager {
             "Next 动作"
         } else if e.key.starts_with("file:") {
             "本地文件"
+        } else if e.key.starts_with("local:") {
+            "本地动作"
         } else {
             "内置动作"
         };
-        let head = row().gap(px(12.)).mb(px(20.)).child(tile(e, 44.)).child(
+        let mut head = row().gap(px(10.)).mb(px(20.)).child(tile(e, 42.)).child(
             col()
                 .flex_1()
                 .min_w(px(0.))
@@ -660,6 +769,38 @@ impl Manager {
                 )
                 .child(muted(format!("{display}  ·  {}", category(e)))),
         );
+        if let Some(local) = d.local.get(&e.key) {
+            let local = local.clone();
+            head = head.child(
+                row()
+                    .id("edit-local")
+                    .size(px(28.))
+                    .justify_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(WASH)))
+                    .on_click(
+                        cx.listener(move |s, _, w, cx| s.begin_draft(Some(local.clone()), w, cx)),
+                    )
+                    .child(icon("edit", 16., SUB)),
+            );
+        }
+        if e.available && e.kind != "panel" {
+            let key = e.key.clone();
+            let pinned = d.pinned.contains(&key);
+            head = head.child(
+                row()
+                    .id("pin-local")
+                    .size(px(28.))
+                    .justify_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(TINT)))
+                    .when(pinned, |s| s.bg(rgb(TINT)))
+                    .on_click(move |_, _, _| send(epoch, Action::Pin(key.clone(), !pinned)))
+                    .child(icon("pin", 16., if pinned { ACCENT } else { SUB })),
+            );
+        }
         let mut form = col()
             .id("inspector")
             .flex_1()
@@ -670,7 +811,57 @@ impl Manager {
             .pb(px(8.))
             .child(head);
         if !e.available {
-            return content.child(form.child(muted(e.detail.clone())));
+            form = form.child(muted(e.detail.clone()));
+            for (i, b) in binding.enumerate() {
+                let key = e.key.clone();
+                let b = b.clone();
+                let confirming = self.remove && Some(&b) == self.edit.as_ref();
+                let desc = format!(
+                    "{} · {}",
+                    b.trigger,
+                    if b.app.is_empty() {
+                        "全局"
+                    } else {
+                        b.app.as_str()
+                    }
+                );
+                form = form.child(
+                    row()
+                        .gap(px(5.))
+                        .mt(px(12.))
+                        .child(muted(desc).flex_1().min_w(px(0.)).truncate())
+                        .child(
+                            row()
+                                .id(("unbind", i))
+                                .h(px(33.))
+                                .px(px(10.))
+                                .cursor_pointer()
+                                .rounded(px(7.))
+                                .bg(rgb(0xffeeee))
+                                .text_color(rgb(0xac3838))
+                                .text_size(px(12.))
+                                .child(if confirming {
+                                    "确认移除"
+                                } else {
+                                    "移除绑定"
+                                })
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    if confirming {
+                                        send(epoch, Action::Remove(b.clone()));
+                                        s.remove = false;
+                                    } else {
+                                        s.select(key.clone(), i, cx);
+                                        s.remove = true
+                                    }
+                                    cx.notify()
+                                })),
+                        ),
+                );
+            }
+            if let Some((note, _)) = &self.notice {
+                form = form.child(muted(note.clone()).mt(px(15.)))
+            }
+            return content.child(form);
         }
         let extra = binding.clone().count();
         let key = e.key.clone();
@@ -715,7 +906,11 @@ impl Manager {
                         .cursor_pointer()
                         .text_color(rgb(if active { ACCENT } else { SUB }))
                         .on_click(cx.listener(move |s, _, _, cx| s.select(k.clone(), i, cx)))
-                        .child(b.trigger.clone()),
+                        .child(if b.app.is_empty() {
+                            b.trigger.clone()
+                        } else {
+                            format!("{} · {}", b.trigger, b.app)
+                        }),
                 );
             }
             form = form.child(chips);
@@ -918,7 +1113,11 @@ impl Render for Manager {
                         div()
                             .text_size(px(20.))
                             .font_weight(FontWeight::BOLD)
-                            .child(TABS[self.tab].1),
+                            .child(if self.model.is_some() {
+                                "模型设置"
+                            } else {
+                                TABS[self.tab].1
+                            }),
                     )
                     .child(
                         row()
@@ -964,6 +1163,16 @@ impl Render for Manager {
             ))
             .child(div().h(px(18.)).w(px(1.)).bg(rgb(LINE)))
             .child(press("close", "close", "", ep, Action::Hide));
+        if let Some(editor) = &self.model {
+            return root.child(self.sidebar(d, cx)).child(
+                col()
+                    .flex_1()
+                    .h_full()
+                    .min_w(px(0.))
+                    .child(bar)
+                    .child(editor.clone()),
+            );
+        }
         root.child(self.sidebar(d, cx)).child(
             col().flex_1().min_w(px(0.)).h_full().child(bar).child(
                 row()

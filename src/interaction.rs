@@ -72,6 +72,7 @@ pub(crate) fn execute(runner: &str, p: &Values, target: &Target) -> Result<Value
         "showtext" => show_text(p),
         "selectfile" => select_file(p),
         "selectfolder" => select_folder(p),
+        "textselecttools" => text_selection(p),
         "managelist" => manage(p),
         "showmenu" => show_menu(p),
         "form" => form(p),
@@ -1468,5 +1469,154 @@ mod tests {
                 DestroyWindow(h);
             }
         }
+    }
+}
+
+/// 文本工具共享已有的文件和屏幕选择器，把选择结果适配为旧动作使用的文本。
+fn text_selection(p: &Values) -> Result<Value> {
+    let op = s(p, "operation", "");
+    let prior = s(p, "currvalue", "");
+    let result = match op.as_str() {
+        "SelectSingleFile" | "SelectMultiFile" | "SelectSavePath" | "SelectSingleFolder" => {
+            let params = file_tool_options(&op, &prior);
+            let v = if op == "SelectSingleFolder" {
+                select_folder(&params)?
+            } else {
+                select_file(&params)?
+            };
+            if v.is_null() {
+                return Ok(Value::Null);
+            }
+            file_tool_output(&op, &v)?
+        }
+        "SelectLocationPoint"
+        | "SelectLocationArea"
+        | "SelectWindowHandle"
+        | "SelectProcessPath"
+        | "SelectProcessName" => {
+            let r = crate::pictures::pick(op != "SelectLocationArea")?;
+            let window = if matches!(op.as_str(), "SelectLocationPoint" | "SelectLocationArea") {
+                None
+            } else {
+                Some(Target::at_point(POINT {
+                    x: r.left,
+                    y: r.top,
+                }))
+            };
+            screen_tool_output(&op, r, window.as_ref())?
+        }
+        _ => return Err(Error::step(format!("不支持的文本选择工具 {op}"))),
+    };
+    Ok(json!({"output":result}))
+}
+fn file_tool_options(op: &str, previous: &str) -> Values {
+    let kind = match op {
+        "SelectSavePath" => "saveFile",
+        "SelectMultiFile" => "openMultiFile",
+        _ => "openFile",
+    };
+    let mut p = Values::from_iter([
+        ("type".into(), kind.into()),
+        ("filter".into(), "所有文件|*.*".into()),
+        ("defaultext".into(), "".into()),
+    ]);
+    let path = Path::new(previous.lines().last().unwrap_or_default().trim());
+    // 只把本地磁盘路径作为提示，动作不能用初始文件名发起 UNC 访问。
+    if matches!(path.components().next(),Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(),std::path::Prefix::Disk(_)))
+        && path.is_absolute()
+    {
+        let dir = if op == "SelectSingleFolder" {
+            Some(path)
+        } else {
+            path.parent()
+        };
+        if let Some(dir) = dir {
+            p.insert("initdir".into(), dir.to_string_lossy().into_owned().into());
+        }
+        if op == "SelectSavePath"
+            && let Some(name) = path.file_name()
+        {
+            p.insert(
+                "initfilename".into(),
+                name.to_string_lossy().into_owned().into(),
+            );
+        }
+    }
+    p
+}
+fn file_tool_output(op: &str, v: &Value) -> Result<String> {
+    let result = text(
+        &v[if op == "SelectMultiFile" {
+            "pathList"
+        } else {
+            "path"
+        }],
+    );
+    if result.is_empty() {
+        return Err(Error::step("没有选中文件或目录"));
+    }
+    Ok(result)
+}
+fn screen_tool_output(op: &str, r: RECT, window: Option<&Target>) -> Result<String> {
+    let value = match op {
+        "SelectLocationPoint" => format!("{},{}", r.left, r.top),
+        "SelectLocationArea" => format!("{},{},{},{}", r.left, r.top, r.right, r.bottom),
+        "SelectWindowHandle" => window
+            .filter(|t| t.hwnd != 0)
+            .map(|t| t.hwnd.to_string())
+            .unwrap_or_default(),
+        "SelectProcessName" => window.map(|t| t.app.clone()).unwrap_or_default(),
+        "SelectProcessPath" => window.map(|t| t.path.clone()).unwrap_or_default(),
+        _ => return Err(Error::step("未知目标类型")),
+    };
+    if value.is_empty() {
+        return Err(Error::step("无法取得选中窗口的信息"));
+    }
+    Ok(value)
+}
+#[cfg(test)]
+mod text_tool_tests {
+    use super::*;
+    #[test]
+    fn text_select_tools_format_files_area_and_target_without_interacting() {
+        let files = json!({"path":"甲","pathList":["甲","乙"]});
+        assert_eq!(
+            file_tool_output("SelectMultiFile", &files).unwrap(),
+            "甲\r\n乙"
+        );
+        assert_eq!(file_tool_output("SelectSingleFile", &files).unwrap(), "甲");
+        assert_eq!(
+            file_tool_options("SelectSavePath", r"D:\docs\甲.txt")["initfilename"],
+            "甲.txt"
+        );
+        assert!(!file_tool_options("SelectSingleFile", r"\\server\file").contains_key("initdir"));
+        let r = RECT {
+            left: -28,
+            top: 11,
+            right: 54,
+            bottom: 51,
+        };
+        assert_eq!(
+            screen_tool_output("SelectLocationArea", r, None).unwrap(),
+            "-28,11,54,51"
+        );
+        assert_eq!(
+            screen_tool_output("SelectLocationPoint", r, None).unwrap(),
+            "-28,11"
+        );
+        assert!(screen_tool_output("SelectWindowHandle", r, None).is_err());
+        let t = Target {
+            hwnd: 15,
+            app: "sample.exe".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            screen_tool_output("SelectProcessName", r, Some(&t)).unwrap(),
+            "sample.exe"
+        );
+        assert_eq!(
+            screen_tool_output("SelectWindowHandle", r, Some(&t)).unwrap(),
+            "15"
+        );
     }
 }

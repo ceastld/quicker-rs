@@ -83,8 +83,44 @@ try {
   const source = join(workspace, "notes.md");
   const tasks = join(workspace, "pending.txt");
   const sample = "# 会议纪要\n- [x] 准备材料\n- [ ] 核对数据\n* [ ] 提交报告\n";
+  const jsInput = ["--selection", sample];
+  const jsDenied = run("js-summary", jsInput, "PERMISSION");
+  assert.match(jsDenied.runner, /jsscript/);
+  const summary = run("js-summary", ["--allow-js", ...jsInput]);
+  assert.equal(summary.outputs.返回码, 0);
+  assert.equal(summary.outputs.任务数, 3);
+  assert.equal(summary.outputs.已完成, 1);
+  assert.equal(summary.outputs.待办数, 2);
+  assert.deepEqual(summary.outputs.预览, ["1. 核对数据", "2. 提交报告"]);
+  assert.equal(normalize(summary.returnValue), "已完成 1 / 3，待办 2\n1. 核对数据\n2. 提交报告");
+  assert.equal(summary.returnValue, summary.outputs.摘要);
+  assert.deepEqual(summary.events, []);
+  const limited = run("js-summary", [
+    "--allow-js", "--selection", "- [X] 复核\r\n+ [ ] 归档\r\n  - [ ] 发布",
+    "--inputs", JSON.stringify({ 显示上限: 1 }),
+  ]);
+  assert.equal(normalize(limited.returnValue), "已完成 1 / 3，待办 2\n1. 归档");
+  assert.equal(run("js-summary", ["--allow-js", "--selection", "没有清单"]).returnValue, "已完成 0 / 0，待办 0");
+  run("js-summary", ["--allow-js", ...jsInput, "--inputs", JSON.stringify({ 显示上限: 0 })], "STEP_FAILED");
   writeFileSync(source, sample);
   const access = ["--workspace", workspace];
+  const blank = join(workspace, "demo-pages.pdf");
+  const rotated = join(workspace, "demo-rotated.pdf");
+  run("pdf-workflow", [], "PERMISSION");
+  run("pdf-workflow", access, "PERMISSION");
+  assert(!existsSync(blank) && !existsSync(rotated));
+  const pdf = run("pdf-workflow", [...access, "--write"]);
+  assert.equal(pdf.returnValue, rotated);
+  assert.equal(pdf.outputs.源文件, blank);
+  assert.equal(pdf.outputs.旋转文件, rotated);
+  assert.equal(pdf.outputs.页数, 3);
+  assert.equal(pdf.outputs.校验通过, true);
+  assert.deepEqual([pdf.outputs.第一页角度, pdf.outputs.第二页角度, pdf.outputs.第三页角度], [0, 90, 0]);
+  const originals = [blank, rotated].map(path => readFileSync(path));
+  for (const bytes of originals) assert.equal(bytes.subarray(0, 5).toString(), "%PDF-");
+  assert.notDeepEqual(originals[0], originals[1]);
+  run("pdf-workflow", [...access, "--write"], "ACTION_FAILED");
+  assert.deepEqual([blank, rotated].map(path => readFileSync(path)), originals);
   run("extract-tasks", access, "PERMISSION");
   assert(!existsSync(tasks));
   const file = run("extract-tasks", [...access, "--write"]);
@@ -92,6 +128,18 @@ try {
   assert.equal(normalize(readFileSync(tasks, "utf8")).trimEnd(), normalize(file.returnValue));
   assert.equal(readFileSync(source, "utf8"), sample);
   run("extract-tasks", [...access, "--write"], "STEP_FAILED");
+  const xlsx = join(workspace, "tasks.xlsx");
+  run("tasks-to-excel", access, "PERMISSION");
+  assert(!existsSync(xlsx));
+  const workbook = run("tasks-to-excel", [...access, "--write"]);
+  assert.equal(workbook.returnValue, "tasks.xlsx");
+  assert.equal(workbook.outputs.任务数, 2);
+  assert.deepEqual(workbook.outputs.回读, { 首项: "核对数据", 状态: "待办" });
+  const original = readFileSync(xlsx);
+  assert.equal(original.subarray(0, 4).toString("hex"), "504b0304");
+  run("tasks-to-excel", [...access, "--write"], "STEP_FAILED");
+  assert.deepEqual(readFileSync(xlsx), original);
+  assert.equal(readFileSync(source, "utf8"), sample);
   const text = "https://example.test/event?id=42";
   const qr = run("qr-roundtrip", ["--selection", text, ...access, "--write"]);
   assert.equal(qr.outputs.一致, true);
@@ -102,7 +150,9 @@ try {
   );
   const denied = run("window-card", [], "PERMISSION");
   assert.match(denied.runner, /getwindowtitle/);
-  console.log(verified.size + " 个动作通过真实 CLI 验收，1 个桌面动作确认被离线宿主拒绝。");
+  const noModel = run("meeting-actions", ["--selection","明天评审"], "PERMISSION");
+  assert.match(noModel.runner, /aiextract/);
+  console.log(verified.size + " 个动作通过真实 CLI 验收，未授权的桌面和模型动作按预期停止。");
 } finally {
   if (dirname(workspace) === base && workspace.startsWith(join(base, "quicker-examples-")))
     rmSync(workspace, { recursive: true });

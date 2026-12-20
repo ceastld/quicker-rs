@@ -26,6 +26,8 @@ pub enum View {
     Saved,
     Error,
     Imported,
+    LocalSaved,
+    LocalRemoved,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -39,6 +41,8 @@ pub struct Snapshot {
     pub syncing: bool,
     pub status: String,
     pub selected: String,
+    pub local: std::collections::BTreeMap<String, crate::config::Action>,
+    pub pinned: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Action {
@@ -51,6 +55,11 @@ pub enum Action {
     Account,
     Sync,
     Import,
+    Local(
+        Option<Box<crate::config::Action>>,
+        Option<Box<crate::config::Action>>,
+    ),
+    Pin(String, bool),
     Save(Option<Binding>, Binding),
     Remove(Binding),
 }

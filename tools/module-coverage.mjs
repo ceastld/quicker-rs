@@ -153,6 +153,19 @@ http;request;receive(req,download,control);授权来源的 HTTP 请求
 download;request;write_new(;授权来源下载到工作目录
 htmlextract;extract;selector(path);选择器子集和文本提取
 `);
+core('文档','pdf','pdf;execute;save_bytes(doc,;新建空白页、图片转 PDF、页重排、拆分、合并、旋转和元数据，仅限未加密文档');
+core('文档','excel','excelreadwrite;execute;write::save(book,;本地 xlsx 工作簿、单元格、区域和表格数据，不启动 Excel');
+core('模型','ai',`
+ai;execute;complete(task,p,runner,;非流式对话、历史消息和用量
+aitext;execute;complete(task,p,runner,;文本摘要、改写、翻译等常用模式
+aiclassify;execute;complete(task,p,runner,;按候选分类和指定默认项回退
+aiextract;execute;complete(task,p,runner,;按 JSON Schema 子集校验结构化结果
+aivision;execute;complete(task,p,runner,;向获授权的模型发送内联图片和问题
+`);
+const taskCalls = {
+  ai: 'required(p,"prompt")', aitext: 'text_prompt(p)', aiclassify: 'categories(p)',
+  aiextract: 'schema::check(&schema)', aivision: 'image(p)',
+};
 core('资源','database','dboperation;execute;statement(p,db,;SQLite 查询和执行');
 core('图像','images','imgtobase64;execute;STANDARD.encode(;图片和 Base64 双向转换');
 core('图像','images','imgprocess;process;resize_exact(;缩放、克隆、灰度、反色、旋转和图标');
@@ -217,6 +230,10 @@ showwaitwin;waiting;finish_wait(;显示、等待、更新和关闭窗口
 
 core('资源','native','dependencycheck;dispatch;files::metadata(;检查已安装的本地包目录，不下载');
 desktop('识别','ocr','basic-ocr;execute;read_bitmap(&recognizer(;Windows 本地 OCR，需已安装对应语言包');
+desktop('音频','audio','audiocontrol;execute;apply(&endpoint,&op);查询设备、音量、静音与音频会话，不切换默认设备');
+desktop('输入脚本','devices/inputscript','inputscript;execute;run(data,;多步骤键鼠与等待、文字及已授权文件粘贴，常用 SendKeys 语法');
+desktop('交互','interaction','textselecttools;text_selection;file_tool_output(;选择文件或目录、进程、窗口、点和矩形，返回文本');
+core('脚本','script','jsscript;execute;runtime.set_interrupt_handler(;限时限内存的 QuickJS，exec()、变量读写与日志通知，不提供 CLR');
 desktop('常驻','flow','quickeroperations;window_command;PostMessageW(;常驻控制命令子集');
 
 // 显式登记能回答具体问题的测试。测试文件中的执行器字符串本身不作为实现或测试证据。
@@ -281,6 +298,14 @@ proof('src/win_actions/windows.rs','局部 windowoperations parse_geometry_and_c
 proof('src/win_actions/process.rs','局部 checkprocessexists process_matching');
 proof('src/win_actions/launch.rs','边界 run denied_before_confirmation');
 proof('src/devices.rs','局部 keyinput,mouse parses_quicker_keyboard_and_mouse_coordinates');
+proof('src/devices/inputscript.rs','用例 inputscript mock_executes_mixed_script_in_order');
+proof('src/audio.rs','用例 audiocontrol mock_volume_and_mute_toggle_target_default_render_or_specific_device');
+proof('src/interaction.rs','局部 textselecttools text_select_tools_format_files_area_and_target_without_interacting');
+proof(tests+'script.rs',`
+边界 jsscript cli_requires_explicit_javascript_grant
+用例 jsscript javascript_honors_timeouts_and_running_cancellation
+动作 jsscript javascript_exec_bridges_variables_without_exposing_system_apis
+`);
 
 
 proof(tests+'semantics.rs', `
@@ -311,6 +336,26 @@ proof('src/host_behavior.rs',`
 `);
 proof(tests+'native.rs',`
 用例 dboperation sqlite_normalizes_in_memory_sources_and_default_timeouts
+`);
+
+proof(tests+'pdf.rs',`
+动作 pdf blank_layout_and_unicode_metadata
+动作 pdf images_and_shared_resources_survive_reordering
+动作 pdf inherited_page_boxes_and_content_are_isolated_after_extraction
+动作 pdf pdf_sequence_merge_split_and_rotation
+`);
+proof(tests+'excel.rs',`
+用例 excelreadwrite selection_sparse_addresses_formulas_and_layout_roundtrip
+用例 excelreadwrite reads_shared_strings_cached_formulas_and_custom_names
+用例 excelreadwrite mapped_rows_templates_and_copy_by_sheet
+动作 excelreadwrite engine_passes_sheet_handles_and_table_data_between_steps
+`);
+proof(tests+'ai.rs',`
+动作 ai actual_action_binds_chat_outputs_without_secret_in_trace
+用例 aitext task_prompts_and_usage
+用例 aiclassify classify_maps_canonical_key_and_explicit_fallback
+用例 aiextract extraction_validates_nested_data_and_rejects_truncated_results
+用例 aivision vision_uses_inline_png
 `);
 
 const squash = s => s.replace(/^\s*\/\/.*$/gm, '').replace(/\s+/g, '');
@@ -396,8 +441,29 @@ export function audit(inv, sources) {
     if (!(fromRuntime || delegated) || !arm(flow,key)) return false;
     if (route === '识别') return arm(flow,key,'ocr::execute(');
     if (route === '常驻') return arm(flow,key,'window_command(');
-    if (['文件','资源','图像'].includes(route)) {
+    if (route === '脚本') return arm(runtime,key,'script::execute(') && arm(runtime,key,'self.host.desktop(')
+      && arm(flow,key,'self.confirm(') && body(src(item.file),'execute').includes('finish.call(');
+    if (route === '音频') return arm(flow,key,'audio::execute(') && body(src(item.file),'execute').includes('resolve(&api,');
+    if (route === '输入脚本') return arm(flow,key,'devices.execute(')
+      && arm(body(src('src/devices.rs'),'execute'),key,'inputscript::execute(');
+    if (['文件','资源','图像','文档','模型'].includes(route)) {
       if (!arm(flow,key,'self.resource(') || !arm(native,key)) return false;
+      if (route === '模型') {
+        const ai = src(item.file);
+        const task = body(ai.slice(ai.search(/impl\s+Task\s*\{/)), 'new');
+        const entry = body(ai,'execute');
+        return arm(native,key,'ai::execute(') && arm(task,key,taskCalls[key])
+          && entry.includes('Task::new(runner,p)') && entry.includes('task.body(')
+          && entry.includes('network::receive(');
+      }
+      if (route === '文档') {
+        const entry = body(src(item.file),'execute');
+        if (key==='pdf') return arm(native,key,'pdf::execute(')
+          && entry.includes('info::read(') && entry.includes('transform(p,') && entry.includes('files::write_new(');
+        return key==='excelreadwrite' && arm(native,key,'self.workbooks.execute(')
+          && squash(nativeEntry).includes('workbooks:crate::excel::Session')
+          && entry.includes('data::extract(') && entry.includes('files::write_new(');
+      }
       if (route === '文件') {
         const dispatch = body(src(engine + 'files.rs'), 'execute');
         return native.includes('files::execute(') && (arm(dispatch,key) || dispatch.includes('runner=="'+key+'"'));
@@ -486,6 +552,7 @@ function report(inv,rows) {
     '- [审计脚本](../tools/module-coverage.mjs)维护人工审查的实现函数、行为特征、适用范围及测试映射。复核时从[运行时](../crates/engine/src/runtime.rs)和[步骤分派](../crates/engine/src/steps.rs)继续追踪到 [Windows 宿主](../src/flow.rs)或[原生资源入口](../crates/engine/src/native.rs)，检查登记键、分支、目标函数及函数中的行为特征。仅声明、路由断开或实现特征失效都会报错。',
     '- 静态检查不解析完整 Rust 语法、条件编译和调用图，也不推断全部参数支持度。每行列出已审查的子集。所有测试证据均指已核对的测试源码，执行结果以本地或 CI 运行记录为准。',
     '',
+    'AI 测试使用本机回环模拟服务核对请求内容、响应处理与变量绑定，未评估线上模型质量。PDF 和工作簿测试用临时数据验证文件往返。PDF 重建页树时仅复制绘制所需内容，不保留书签、表单或批注。','',
     '## 按分类统计',
     '',
     '| 分类 | 范围内 | 已登记并分派 | 有处理逻辑 | 常用行为证据 | 尚缺 |',
@@ -522,7 +589,7 @@ function report(inv,rows) {
     keys(scope.filter(r=>r.status==='有实现'&&!behavior(r)).map(r=>r.key)),'',
     '## 优先补齐的差距','',
     '1. 先补验证。为桌面输入、剪贴板、窗口与截图增加隔离测试，校验取消、失焦和超时后的副作用。对已有模块按操作类型建立输入、输出和失败回归。可以先从有跨模块调用的表格、文件和图像处理开始。',
-    '2. 优先补足键鼠组合输入、文件搜索和通用窗口自动化，验证对旧动作变量和坐标的兼容性。',
+    '2. 优先补足键鼠脚本实机验证、文件搜索和通用窗口自动化，验证对旧动作变量和坐标的兼容性。',
     '3. 网络服务、脚本、自定义界面及录屏需分别界定授权、资源和生命周期，再用真实协议或隔离样例验收。','',
     '## 逐项索引','',
     '链接指向实现或测试文件，链接文字中的函数名便于定位。未登记键可在[编译器白名单](../crates/engine/src/model.rs)核对。');
@@ -542,7 +609,7 @@ function report(inv,rows) {
     'node tools/module-coverage.mjs $next --check',
     'node tools/module-coverage.mjs $next --json',
     'node --test tools/module-coverage.test.mjs',
-    'cargo test --locked --release -p quicker-engine --test semantics',
+    'cargo test --locked --release -p quicker-engine --test semantics --test pdf --test excel --test ai',
     'cargo test --locked --release -p quicker-windows --lib -- flow::host_behavior:: progress::progress_behavior::',
     'cargo test --locked --release -p quicker-engine',
     'cargo test --locked --release -p quicker-windows --lib',

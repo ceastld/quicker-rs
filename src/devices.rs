@@ -1,5 +1,7 @@
 //! 以动作触发时的窗口为目标。用户未松开的按键不强制释放，动作模拟的按下在退出时配对清理。
+mod inputscript;
 use crate::{desktop::Target, keys};
+pub(crate) use inputscript::needs_input_root;
 use quicker_engine::{Error, Options, Result, Value, Values};
 use serde_json::json;
 use std::{
@@ -218,6 +220,7 @@ pub(crate) struct Devices {
     timeout: Duration,
     cancel: Arc<AtomicBool>,
     origin: Option<POINT>,
+    input_root: Option<std::path::PathBuf>,
     held: Vec<(String, INPUT)>,
 }
 impl Drop for Devices {
@@ -234,6 +237,7 @@ impl Devices {
             timeout: o.timeout,
             cancel: o.cancel.clone(),
             origin: point().ok(),
+            input_root: None,
             held: Vec::new(),
         }
     }
@@ -486,8 +490,12 @@ impl Devices {
         }
         output(result)
     }
+    pub(crate) fn set_input_root(&mut self, root: Option<&Path>) {
+        self.input_root = root.map(Path::to_path_buf);
+    }
     pub(crate) fn execute(&mut self, runner: &str, p: &Values, target: &Target) -> Result<Values> {
         match runner {
+            "inputscript" => inputscript::execute(self, p, target),
             "keyinput" => self.input(p, target),
             "keyoperation" => self.keyboard(p, target),
             "waitkeyboard" => self.wait_key(p),

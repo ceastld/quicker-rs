@@ -1,8 +1,12 @@
 //! 将 Quicker 组合动作 JSON 编译为可复用的程序。系统输入输出由调用方提供。
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ai;
 mod data;
 #[cfg(not(target_arch = "wasm32"))]
 mod database;
 mod dates;
+#[cfg(not(target_arch = "wasm32"))]
+mod excel;
 mod expr;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod files;
@@ -13,7 +17,11 @@ mod model;
 pub mod native;
 #[cfg(not(target_arch = "wasm32"))]
 mod network;
+#[cfg(not(target_arch = "wasm32"))]
+mod pdf;
 mod runtime;
+#[cfg(not(target_arch = "wasm32"))]
+mod script;
 mod steps;
 mod tables;
 mod value;

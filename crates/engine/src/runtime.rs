@@ -624,6 +624,59 @@ impl<'a> Run<'a> {
         let mut result = Values::new();
         match step.op.as_str() {
             "comment" => {}
+            "jsscript" => {
+                if p.b("allclr", false)? {
+                    return Err(Error::new("PERMISSION", "不支持脚本调用 CLR"));
+                }
+                #[cfg(target_arch = "wasm32")]
+                return Err(Error::new(
+                    "PERMISSION",
+                    "JavaScript 步骤需要本地执行器授权",
+                ));
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.host.desktop("jsscript", &Values::new())?;
+                    self.check()?;
+                    let outcome = crate::script::execute(
+                        &p.s("script", ""),
+                        &frame.vars,
+                        &frame.param,
+                        self.options,
+                        self.start,
+                    )?;
+                    if outcome.code != 0 {
+                        self.publish(frame, step, "return", outcome.code.into())?;
+                        return Err(Error::step(format!(
+                            "JavaScript 返回错误代码 {}",
+                            outcome.code
+                        )));
+                    }
+                    let mut changes = Values::new();
+                    for (name, mut v) in outcome.changes {
+                        let def = frame
+                            .scope
+                            .vars
+                            .get(&name)
+                            .ok_or_else(|| Error::step("脚本无法新建未声明的变量"))?;
+                        if matches!(def.kind.as_str(), "4" | "list")
+                            && let Some(a) = v.as_array_mut()
+                        {
+                            for x in a {
+                                *x = text(x).into()
+                            }
+                        }
+                        let v = convert(&def.kind, v)?;
+                        self.charge(size(&v))?;
+                        changes.insert(name, v);
+                    }
+                    for event in outcome.events {
+                        self.emit(event)?
+                    }
+                    self.check()?;
+                    frame.vars.extend(changes);
+                    result.insert("return".into(), 0.into());
+                }
+            }
             "form" | "managelist" | "showtext" => {
                 let mut input = p.0.clone();
                 input.insert("_actionid".into(), frame.action.id.clone().into());

@@ -47,7 +47,7 @@ struct Root {
     epoch: u64,
 }
 impl Root {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, profile: std::path::PathBuf, cx: &mut Context<Self>) -> Self {
         cx.observe_window_activation(window, |this, window, _| {
             if this.panel && this.visible && !window.is_window_active() {
                 send(this.epoch, Action::Hide)
@@ -56,7 +56,7 @@ impl Root {
         .detach();
         Self {
             quick: cx.new(quick::Quick::new),
-            manager: cx.new(manager::Manager::new),
+            manager: cx.new(|cx| manager::Manager::new(profile, cx)),
             panel: false,
             visible: false,
             epoch: 0,
@@ -70,6 +70,7 @@ impl Root {
         self.epoch = data.epoch;
         self.panel = data.view == View::Panel;
         if self.panel {
+            self.manager.update(cx, |m, cx| m.dismiss(cx));
             self.quick.update(cx, |v, cx| v.show(data, window, cx));
         } else {
             self.manager.update(cx, |v, cx| v.show(data, window, cx));
@@ -139,8 +140,8 @@ fn position(hwnd: HWND, panel: bool) {
     }
 }
 fn main() {
-    let mut args = std::env::args().skip(1);
-    if args.next().as_deref() != Some("--pipe") {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new("--pipe")) {
         if let Ok(path) = std::env::current_exe() {
             let _ = std::process::Command::new(path.with_file_name("quicker-daemon.exe"))
                 .arg("--manage")
@@ -148,7 +149,10 @@ fn main() {
         }
         return;
     }
-    let Some(parent) = args.next().and_then(|s| s.parse::<u32>().ok()) else {
+    let Some(parent) = args.next().and_then(|s| s.to_str()?.parse::<u32>().ok()) else {
+        return;
+    };
+    let Some(profile) = args.next().map(std::path::PathBuf::from) else {
         return;
     };
     let (tx, rx) = async_channel::unbounded();
@@ -183,7 +187,7 @@ fn main() {
                     ..Default::default()
                 },
                 |window, cx| {
-                    let entity = cx.new(|cx| Root::new(window, cx));
+                    let entity = cx.new(|cx| Root::new(window, profile, cx));
                     let weak = entity.downgrade();
                     window.on_window_should_close(cx, move |_, cx| {
                         if let Some(e) = weak.upgrade() {
@@ -221,7 +225,7 @@ fn main() {
                         }
                         Event::Out(cmd) => {
                             let ok = root
-                                .update(cx, |v, _, _| {
+                                .update(cx, |v, _, cx| {
                                     if cmd.epoch != v.epoch || !v.visible {
                                         return false;
                                     }
@@ -230,6 +234,7 @@ fn main() {
                                         Action::Pick(_) | Action::Hide | Action::Manage
                                     ) {
                                         v.visible = false;
+                                        v.manager.update(cx, |m, cx| m.dismiss(cx));
                                     }
                                     true
                                 })

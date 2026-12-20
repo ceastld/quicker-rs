@@ -15,7 +15,9 @@
 
 ## 现在能验证什么
 
-这次用 6.3astra 协同开发，模型不参与常驻监听。可以把可信 JSON 导入 Studio，检查参数、轨迹和模拟事件，再绑定到 Windows 本机。当前没有在产品内接入 6.3astra 推理服务。HTTP 等步骤是否联网取决于动作内容和用户授权。
+这次用 6.3astra 协同开发，模型不参与常驻监听。可以把可信 JSON 导入 Studio，检查参数、轨迹和模拟事件，再绑定到 Windows 本机。需要模型判断时，在 GPUI 管理页配置兼容 Chat Completions 的服务。产品不附带 6.3astra 调用凭据。AI、HTTP 等步骤是否联网取决于动作内容和用户授权。
+
+例如，固定格式的笔记可以直接用[任务清单动作](../examples/actions/tasks-to-excel.json)导出 Excel。格式各异的会议记录可以用[会议待办动作](../examples/actions/meeting-actions.json)先提取结构化结果，再由后续步骤核对字段和保存。测试环境使用本机模拟服务验证数据流和错误处理，没有测量外部模型回答的准确率。
 
 本机 Windows x64 Release 构建使用 [8 步行去重动作](../crates/engine/examples/clean-lines.json)，相同的 3 行输入，复用编译结果执行 5,000 次。一次测量中编译和预检耗时 208.3 微秒，第一次执行 581.3 微秒，后续执行中位数 14.6 微秒，95 分位 16.3 微秒。复现命令为 `cargo run --release --locked -p quicker-engine --example latency`。
 

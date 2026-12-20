@@ -2,6 +2,7 @@
 mod bindings;
 mod catalog;
 mod gestures;
+mod library;
 mod surface;
 mod ui;
 
@@ -61,14 +62,20 @@ fn post(tx: &mpsc::Sender<Done>, owner: isize, done: Done) {
         }
     }
 }
-fn worker(owner: isize, tx: mpsc::Sender<Done>) -> mpsc::Sender<Work> {
+fn worker(owner: isize, tx: mpsc::Sender<Done>, profile: Option<PathBuf>) -> mpsc::Sender<Work> {
     let (inbox, rx) = mpsc::channel::<Work>();
     thread::spawn(move || {
         while let Ok(work) = rx.recv() {
             let start = Instant::now();
             let result = work
                 .plan
-                .run(work.param, work.target, owner, work.options)
+                .run(
+                    work.param,
+                    work.target,
+                    owner,
+                    work.options,
+                    profile.as_deref(),
+                )
                 .map(|n| {
                     format!(
                         "已执行「{}」 · {n} 步 · {:.2} ms",
@@ -114,7 +121,7 @@ impl App {
         let mut app = Self {
             surface: surface::Surface::default(),
             ui,
-            dir,
+            dir: dir.clone(),
             state: None,
             stamp: None,
             catalog: Catalog::new(None, &cfg),
@@ -127,7 +134,7 @@ impl App {
             invalid_config: false,
             in_flight: None,
             reg: Registrations::new(ui.0),
-            sender: worker(ui.0 as isize, tx.clone()),
+            sender: worker(ui.0 as isize, tx.clone(), Some(dir)),
             tx,
             rx,
         };
@@ -806,7 +813,7 @@ mod tests {
         .unwrap();
         let (choice, param) = catalog.resolve(&cfg, t, "word.exe").unwrap();
         let (tx, rx) = mpsc::channel();
-        let sender = worker(0, tx);
+        let sender = worker(0, tx, None);
         sender
             .send(Work {
                 plan: choice.plan.clone().unwrap(),

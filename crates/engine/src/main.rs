@@ -13,7 +13,7 @@ use std::{
 const HELP: &str =
     "qk-run run <动作.json|-> [--inputs JSON] [--param 文本] [--selection 文本] [--clipboard 文本]
     [--library 子程序.json] [--action 动作.json] [--trace] [--max-steps 数量] [--timeout 毫秒]
-    [--allow-dir 只读顶层目录 | --workspace 工作目录 [--write]] [--allow-origin 网址]
+    [--allow-dir 只读顶层目录 | --workspace 工作目录 [--write]] [--allow-origin 网址] [--ai-config 路径或-] [--allow-js]
 qk-run modules
 默认在内存中模拟桌面。- 可从标准输入读取动作、选区或剪贴板中的一项。";
 
@@ -41,6 +41,7 @@ fn input(arg: &str, stdin: &mut bool, file: bool) -> Result<String> {
 
 #[derive(Default)]
 struct Offline {
+    allow_js: bool,
     memory: MemoryHost,
     directory: Option<PathBuf>,
     resources: quicker_engine::native::Resources,
@@ -67,6 +68,13 @@ impl Host for Offline {
         self.resources.root.is_some()
     }
     fn desktop(&mut self, runner: &str, inputs: &Values) -> Result<Values> {
+        if runner == "jsscript" {
+            return if self.allow_js {
+                Ok(Values::new())
+            } else {
+                Err(Error::new("PERMISSION", "仅对已审查动作指定 --allow-js"))
+            };
+        }
         self.resources.execute(runner, inputs)
     }
     fn emit(&mut self, event: &Event) -> Result<()> {
@@ -150,7 +158,12 @@ fn run() -> Result<()> {
     let mut options = Options::default();
     let mut host = Offline::default();
     let mut origins = vec![];
+    let mut ai = None;
     while let Some(option) = args.next() {
+        if option == "--allow-js" {
+            host.allow_js = true;
+            continue;
+        }
         if option == "--write" {
             host.resources.writable = true;
             continue;
@@ -161,6 +174,24 @@ fn run() -> Result<()> {
         }
         let value = args.next().ok_or_else(|| invalid("缺少参数值"))?;
         match option.as_str() {
+            "--ai-config" => {
+                #[derive(serde::Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct ModelConfig {
+                    endpoint: String,
+                    model: String,
+                    #[serde(default, rename = "apiKey")]
+                    key: String,
+                }
+                let data = input(&value, &mut stdin, true)?;
+                let cfg: ModelConfig = serde_json::from_str(data.trim_start_matches('\u{feff}'))
+                    .map_err(|_| invalid("模型配置应包含 endpoint、model 及可选的 apiKey"))?;
+                ai = Some(quicker_engine::ai::AiConfig::new(
+                    &cfg.endpoint,
+                    &cfg.model,
+                    &cfg.key,
+                )?);
+            }
             "--workspace" => host.resources.root = Some(PathBuf::from(value)),
             "--allow-origin" => origins.push(value),
             "--inputs" => {
@@ -210,6 +241,7 @@ fn run() -> Result<()> {
     let mut grants = quicker_engine::native::Resources::for_run(&options);
     grants.root = host.resources.root.take();
     grants.writable = host.resources.writable;
+    grants.ai = ai;
     for url in origins {
         grants.allow_origin(&url)?
     }

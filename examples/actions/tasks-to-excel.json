@@ -1,0 +1,280 @@
+{
+  "id": "tasks-to-excel",
+  "operationType": "xAction",
+  "presentation": {
+    "title": "未完成任务导出 Excel"
+  },
+  "operationPayload": {
+    "variables": [
+      {
+        "key": "来源",
+        "type": 0,
+        "isInput": true,
+        "defaultValue": "notes.md"
+      },
+      {
+        "key": "目标",
+        "type": 0,
+        "isInput": true,
+        "defaultValue": "tasks.xlsx"
+      },
+      {
+        "key": "原文",
+        "type": 0
+      },
+      {
+        "key": "未完成",
+        "type": 4
+      },
+      {
+        "key": "索引",
+        "type": 12
+      },
+      {
+        "key": "任务行",
+        "type": 0
+      },
+      {
+        "key": "任务内容",
+        "type": 0
+      },
+      {
+        "key": "记录",
+        "type": 10
+      },
+      {
+        "key": "任务表",
+        "type": 13
+      },
+      {
+        "key": "工作簿",
+        "type": 99
+      },
+      {
+        "key": "工作表",
+        "type": 99
+      },
+      {
+        "key": "总行数",
+        "type": 12
+      },
+      {
+        "key": "任务数",
+        "type": 12,
+        "isOutput": true
+      },
+      {
+        "key": "回读",
+        "type": 10,
+        "isOutput": true
+      }
+    ],
+    "steps": [
+      {
+        "stepRunnerKey": "sys:readfile",
+        "inputParams": {
+          "path": {
+            "varKey": "来源"
+          },
+          "type": "text",
+          "encoding": "utf-8"
+        },
+        "outputParams": {
+          "txt": "原文"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:regexextract",
+        "inputParams": {
+          "data": {
+            "varKey": "原文"
+          },
+          "pattern": "^[ \\t]*[-*] \\[ \\][ \\t]+\\S[^\\r\\n]*",
+          "multiLine": true
+        },
+        "outputParams": {
+          "matches": "未完成"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:each",
+        "inputParams": {
+          "input": {
+            "varKey": "未完成"
+          }
+        },
+        "outputParams": {
+          "item": "任务行",
+          "count": "索引"
+        },
+        "ifSteps": [
+          {
+            "stepRunnerKey": "sys:strreplace",
+            "inputParams": {
+              "input": {
+                "varKey": "任务行"
+              },
+              "old": "^[ \\t]*[-*] \\[ \\][ \\t]+",
+              "new": "",
+              "useRegex": true
+            },
+            "outputParams": {
+              "output": "任务内容"
+            }
+          },
+          {
+            "stepRunnerKey": "sys:dictoperations",
+            "inputParams": {
+              "dict": {
+                "varKey": "记录"
+              },
+              "type": "setOriginValue",
+              "key": "序号",
+              "value": "$={索引}+1"
+            }
+          },
+          {
+            "stepRunnerKey": "sys:dictoperations",
+            "inputParams": {
+              "dict": {
+                "varKey": "记录"
+              },
+              "type": "setOriginValue",
+              "key": "任务",
+              "value": {
+                "varKey": "任务内容"
+              }
+            }
+          },
+          {
+            "stepRunnerKey": "sys:dictoperations",
+            "inputParams": {
+              "dict": {
+                "varKey": "记录"
+              },
+              "type": "setOriginValue",
+              "key": "状态",
+              "value": "待办"
+            }
+          },
+          {
+            "stepRunnerKey": "sys:tableoperation",
+            "inputParams": {
+              "table": {
+                "varKey": "任务表"
+              },
+              "type": "addRow",
+              "rowData": {
+                "varKey": "记录"
+              }
+            },
+            "outputParams": {
+              "rowCount": "任务数"
+            }
+          }
+        ]
+      },
+      {
+        "stepRunnerKey": "sys:assign",
+        "inputParams": {
+          "input": "$={任务数}+1"
+        },
+        "outputParams": {
+          "output": "总行数"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:excelreadwrite",
+        "inputParams": {
+          "operation": "newWorkbook",
+          "fileType": "XSSF"
+        },
+        "outputParams": {
+          "workbook": "工作簿"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:excelreadwrite",
+        "inputParams": {
+          "operation": "createSheet",
+          "workbook": {
+            "varKey": "工作簿"
+          },
+          "sheetName": "待办"
+        },
+        "outputParams": {
+          "sheet": "工作表"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:excelreadwrite",
+        "inputParams": {
+          "operation": "writeData",
+          "worksheet": {
+            "varKey": "工作表"
+          },
+          "sourceData": {
+            "varKey": "任务表"
+          },
+          "cellAddress": "A1",
+          "columnMapping": "序号\n任务\n状态",
+          "writeTitleRow": true
+        }
+      },
+      {
+        "stepRunnerKey": "sys:excelreadwrite",
+        "inputParams": {
+          "operation": "freezePane",
+          "worksheet": {
+            "varKey": "工作表"
+          },
+          "rowIndex": 1,
+          "cellIndex": 0
+        }
+      },
+      {
+        "stepRunnerKey": "sys:excelreadwrite",
+        "inputParams": {
+          "operation": "autoFilter",
+          "worksheet": {
+            "varKey": "工作表"
+          },
+          "cellRange": "$$A1:C{总行数}"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:excelreadwrite",
+        "inputParams": {
+          "operation": "save",
+          "workbook": {
+            "varKey": "工作簿"
+          },
+          "filePath": {
+            "varKey": "目标"
+          }
+        }
+      },
+      {
+        "stepRunnerKey": "sys:excelreadwrite",
+        "inputParams": {
+          "operation": "readData",
+          "filePath": {
+            "varKey": "目标"
+          },
+          "readDataMap": "首项:[待办]B2\n状态:[待办]C2"
+        },
+        "outputParams": {
+          "dictData": "回读"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:stop",
+        "inputParams": {
+          "return": {
+            "varKey": "目标"
+          }
+        }
+      }
+    ]
+  }
+}

@@ -39,8 +39,11 @@ function sketch(s) {
   const p = s.inputParams || {},
     o = s.outputParams || {};
   const src = p.list ?? p.data ?? p.text ?? p.return ?? p.content ?? p.input;
-  const to = unwrap(o.output ?? o.value ?? o.matches ?? Object.values(o)[0]);
-  let from = src?.varKey ? pill(src.varKey) : "";
+  const to = unwrap(
+    o.output ?? o.value ?? o.matches ?? Object.entries(o).find(([key]) => outputApplies(s, key))?.[1],
+  );
+  const mode = spec(s)[3].operation?.[2]?.[unwrap(p.operation)];
+  const from = src?.varKey ? pill(src.varKey) : typeof mode === "string" ? esc(mode) : "";
   if (op(s) === "subprogram") return esc(findProgram(callKey(s))?.name || "选择子程序");
   if (op(s) === "comment") return esc(unwrap(p.note));
   if (["if", "simpleif"].includes(op(s)))
@@ -111,7 +114,7 @@ function field(s, key, [label, def, choices], out = false) {
   } else {
     const text =
       key === "separator" ? String(v).replace(/\r/g, "\\r").replace(/\n/g, "\\n") : readable(v);
-    control = `<textarea rows="${["pattern", "condition", "items", "content", "sql", "body", "formDef", "formForDictDef", "dynamicFormForDictDef", "menuData", "note"].includes(key) ? 3 : 1}" ${attrs} spellcheck="false">${esc(text)}</textarea>`;
+    control = `<textarea rows="${key === "script" || op(s) === "inputscript" ? 8 : ["pattern", "condition", "items", "content", "sql", "body", "formDef", "formForDictDef", "dynamicFormForDictDef", "menuData", "note", "question", "prompt", "text", "instructions", "jsonSchema", "categories", "systemPrompt", "pdfSource", "readDataMap", "replacePrefixSuffix"].includes(key) ? 3 : 1}" ${attrs} spellcheck="false">${esc(text)}</textarea>`;
   }
   const create = `<button data-bind="${esc(key)}" data-out="${out ? 1 : 0}" title="新建并绑定变量" aria-label="新建并绑定变量 · ${label}">${ico("plus", 16)}</button>`;
   const toggle = out
@@ -153,6 +156,7 @@ function props() {
      outputs && Object.keys(outputs).length
        ? "<h3>输出变量</h3>" +
          Object.entries(outputs)
+           .filter(([k]) => outputApplies(s, k))
            .map(([k, d]) => field(s, k, d, true))
            .join("")
        : ""
@@ -190,7 +194,12 @@ function add(key, where) {
     for (const [k, def] of Object.entries(inputs)) {
       const v = def[1];
       if (v?.varKey) {
-        const prev = suggestedVariable(def);
+        const prev =
+          key === "excelreadwrite"
+            ? null
+            : key === "aivision"
+              ? vars.findLast((x) => x.type === 99 && x.key.includes("图片"))
+              : suggestedVariable(def);
         const choice = key === "stop" ? vars.find((x) => x.key === "结果") || vars.at(-1) : prev;
         s.inputParams[k] = V(choice?.key || ensure(v.varKey, variableType(def)));
       } else if (k === "subProgram")
@@ -205,6 +214,7 @@ function add(key, where) {
       else if (!vars.some((v) => v.key === "行数")) s.inputParams.condition = "$=true";
     }
     if (key === "form") ensure("姓名", 0);
+    if (key === "ai") s.inputParams.modelSource = "global";
     if (["if", "repeat", "group", "simpleif", "each"].includes(key)) s.ifSteps = [];
     insert(s, where);
   });
@@ -247,7 +257,7 @@ function editField(el) {
         else params[id] = !out && el.dataset.var ? V(value) : value;
       }
     },
-    k !== "subProgram" && k !== fieldModes[op(s)]?.[0],
+    k !== "subProgram" && k !== fieldModes[op(s)]?.[0] && !(op(s) === "pdf" && k === "pageSize"),
     el.matches("textarea") ? el : undefined,
   );
 }

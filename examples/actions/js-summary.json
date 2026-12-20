@@ -1,0 +1,122 @@
+{
+  "id": "js-summary",
+  "operationType": "xAction",
+  "presentation": {
+    "title": "汇总 Markdown 任务进度"
+  },
+  "operationPayload": {
+    "variables": [
+      {
+        "key": "原文",
+        "type": 0
+      },
+      {
+        "key": "显示上限",
+        "type": 12,
+        "isInput": true,
+        "defaultValue": 3
+      },
+      {
+        "key": "任务数",
+        "type": 12,
+        "isOutput": true
+      },
+      {
+        "key": "已完成",
+        "type": 12,
+        "isOutput": true
+      },
+      {
+        "key": "待办数",
+        "type": 12,
+        "isOutput": true
+      },
+      {
+        "key": "预览",
+        "type": 4,
+        "isOutput": true
+      },
+      {
+        "key": "返回码",
+        "type": 12,
+        "isOutput": true
+      },
+      {
+        "key": "清单",
+        "type": 0
+      },
+      {
+        "key": "摘要",
+        "type": 0,
+        "isOutput": true
+      }
+    ],
+    "steps": [
+      {
+        "stepRunnerKey": "sys:getselectedtext",
+        "inputParams": {
+          "trim": false
+        },
+        "outputParams": {
+          "output": "原文"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:jsscript",
+        "inputParams": {
+          "script": "function exec() {\n  const lines = quickerGetVar('原文').split(/\\r\\n?|\\n/);\n  const limit = quickerGetVar('显示上限');\n  if (limit < 1 || limit > 50) return 1;\n  const pending = [];\n  let done = 0;\n  for (const line of lines) {\n    const m = /^\\s*[-*+]\\s+\\[([ xX])\\]\\s+(.+?)\\s*$/.exec(line);\n    if (!m || !m[2].trim()) continue;\n    if (m[1] === ' ') pending.push(m[2].trim());\n    else done++;\n  }\n  quickerSetVar('任务数', done + pending.length);\n  quickerSetVar('已完成', done);\n  quickerSetVar('待办数', pending.length);\n  quickerSetVar('预览', pending.slice(0, limit).map((s, i) => (i + 1) + '. ' + s));\n  return 0;\n}",
+          "stopIfFail": true
+        },
+        "outputParams": {
+          "return": "返回码"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:assign",
+        "inputParams": {
+          "input": "$$已完成 {已完成} / {任务数}，待办 {待办数}"
+        },
+        "outputParams": {
+          "output": "摘要"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:if",
+        "inputParams": {
+          "condition": "$={待办数} > 0"
+        },
+        "ifSteps": [
+          {
+            "stepRunnerKey": "sys:joinlist",
+            "inputParams": {
+              "list": {
+                "varKey": "预览"
+              },
+              "separator": "\r\n"
+            },
+            "outputParams": {
+              "output": "清单"
+            }
+          },
+          {
+            "stepRunnerKey": "sys:assign",
+            "inputParams": {
+              "input": "$${摘要}\r\n{清单}"
+            },
+            "outputParams": {
+              "output": "摘要"
+            }
+          }
+        ]
+      },
+      {
+        "stepRunnerKey": "sys:stop",
+        "inputParams": {
+          "return": {
+            "varKey": "摘要"
+          }
+        }
+      }
+    ]
+  }
+}

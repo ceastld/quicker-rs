@@ -38,6 +38,7 @@ impl Library {
             None => crate::state_store::next(&snapshot.scope),
         });
         let mut compiled = HashMap::new();
+        let mut ordinary = HashMap::new();
         for doc in &snapshot.items {
             let id = doc.meta.id.to_ascii_lowercase();
             if doc.meta.kind == 2 {
@@ -45,7 +46,41 @@ impl Library {
                     let _ = engine.register_library(&id, p);
                 }
             } else if doc.meta.kind == 1 {
-                let status = Program::compile(&doc.content).and_then(|p| engine.register(&id, p));
+                // 在预检组合动作前完成整批注册。引用的普通动作可能排在调用者后面。
+                let mut operation = String::new();
+                let mut linked = None;
+                let mapped = translate(doc, &docs, &mut operation, &mut linked, 0);
+                let converted = mapped.as_ref().and_then(|(kind, value)| {
+                    let a = Action {
+                        uid: String::new(),
+                        name: if doc.meta.title.is_empty() {
+                            id.clone()
+                        } else {
+                            doc.meta.title.clone()
+                        },
+                        kind: *kind,
+                        value: value.clone(),
+                        app: String::new(),
+                        alias: String::new(),
+                    };
+                    a.validate().ok()?;
+                    basic_program(&a)
+                });
+                let extended =
+                    if operation.eq_ignore_ascii_case("input.sendkeys") && mapped.is_none() {
+                        sequence(doc)
+                    } else {
+                        None
+                    };
+                if extended.is_some() {
+                    linked = Some(id.clone())
+                }
+                let status = if let Some(p) = converted.or(extended) {
+                    engine.register(&id, p)
+                } else {
+                    Program::compile(&doc.content).and_then(|p| engine.register(&id, p))
+                };
+                ordinary.insert(id.clone(), (mapped, operation, linked));
                 compiled.insert(id, status);
             }
         }
@@ -57,19 +92,18 @@ impl Library {
             } else {
                 doc.meta.title.clone()
             };
-            let mut operation = String::new();
-            let mut linked = None;
-            let action =
-                translate(doc, &docs, &mut operation, &mut linked, 0).and_then(|(kind, value)| {
-                    let a = Action {
-                        name: name.clone(),
-                        kind,
-                        value,
-                        app: String::new(),
-                        alias: String::new(),
-                    };
-                    a.validate().ok().map(|_| a)
-                });
+            let (mapped, mut operation, linked) = ordinary.remove(&id).unwrap_or_default();
+            let action = mapped.and_then(|(kind, value)| {
+                let a = Action {
+                    uid: String::new(),
+                    name: name.clone(),
+                    kind,
+                    value,
+                    app: String::new(),
+                    alias: String::new(),
+                };
+                a.validate().ok().map(|_| a)
+            });
             indices.insert(id, actions.len());
             let mut flow = None;
             if let Some(key) = linked.or_else(|| {
@@ -240,6 +274,56 @@ fn web_url(url: &str) -> Option<(Kind, String)> {
     Some((Kind::Open, url.to_owned()))
 }
 
+fn basic_program(a: &Action) -> Option<Program> {
+    let (op, params) = match a.kind {
+        Kind::Text => (
+            "outputtext",
+            vec![("content", a.value.as_str()), ("method", "input")],
+        ),
+        Kind::Keys => ("keyinput", vec![("keys", a.value.as_str())]),
+        Kind::Open if web_url(&a.value).is_some() => ("openurl", vec![("url", a.value.as_str())]),
+        Kind::Open if a.value.to_ascii_lowercase().ends_with(".exe") => {
+            ("run", vec![("path", a.value.as_str())])
+        }
+        Kind::Open => (
+            "shelloperation",
+            vec![
+                ("operation", "execverb"),
+                ("verb", "open"),
+                ("pathorext", a.value.as_str()),
+            ],
+        ),
+        Kind::Flow => return None,
+    };
+    Program::literal_step(
+        &a.name,
+        op,
+        params
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect(),
+    )
+    .ok()
+}
+fn sequence(doc: &Document) -> Option<Program> {
+    let root: Value = serde_json::from_str(&doc.content).ok()?;
+    let payload = field(&root, "operationPayload")?;
+    let body = if let Some(raw) = payload.as_str() {
+        serde_json::from_str(raw).ok()?
+    } else {
+        payload.clone()
+    };
+    let keys = string(&body, &["data", "keys"])?;
+    if keys.is_empty() || keys.len() > 32768 || keys.contains(['\r', '\n', '\0']) {
+        return None;
+    }
+    Program::literal_step(
+        &doc.meta.title,
+        "sendkeys",
+        quicker_engine::Values::from_iter([("keys".into(), keys.into())]),
+    )
+    .ok()
+}
 fn translate(
     doc: &Document,
     docs: &Documents,

@@ -16,6 +16,8 @@ pub enum Kind {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Action {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub uid: String,
     pub name: String,
     pub kind: Kind,
     pub value: String,
@@ -26,7 +28,25 @@ pub struct Action {
 }
 
 impl Action {
+    pub fn key(&self) -> String {
+        use sha2::{Digest, Sha256};
+        if self.kind == Kind::Flow {
+            return format!("file:{}", self.value);
+        }
+        if !self.uid.is_empty() {
+            return format!("local:{}", self.uid);
+        }
+        format!(
+            "local:{:x}",
+            Sha256::digest(serde_json::to_vec(self).expect("本地动作序列化"))
+        )
+    }
     pub fn validate(&self) -> Result<(), String> {
+        if !self.uid.is_empty()
+            && (self.uid.len() != 64 || !self.uid.bytes().all(|c| c.is_ascii_hexdigit()))
+        {
+            return Err("动作标识格式无效".into());
+        }
         if self.name.trim().is_empty() || self.value.is_empty() || self.value.contains('\0') {
             return Err("请填写名称和动作内容".into());
         }
@@ -68,6 +88,8 @@ pub struct Config {
     #[serde(default)]
     pub middle_click: bool,
     pub actions: Vec<Action>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bindings: BTreeMap<String, Action>,
 }
@@ -154,12 +176,29 @@ impl Store {
         }
         let mut next = self.config.clone();
         match (index, action) {
-            (Some(i), Some(a)) => next.actions[i] = a,
+            (Some(i), Some(mut a)) => {
+                let old = next.actions[i].key();
+                if a.kind != Kind::Flow
+                    && let Some(id) = old.strip_prefix("local:")
+                {
+                    a.uid = id.into();
+                }
+                next.actions[i] = a;
+            }
             (Some(i), None) => {
-                next.actions.remove(i);
+                let old = next.actions.remove(i);
+                next.pinned.retain(|k| *k != old.key());
             }
             (None, Some(a)) => next.actions.insert(0, a),
             (None, None) => return Ok(()),
+        }
+        self.commit(next)
+    }
+    pub fn pin(&mut self, key: &str, selected: bool) -> Result<(), String> {
+        let mut next = self.config.clone();
+        next.pinned.retain(|k| k != key);
+        if selected {
+            next.pinned.insert(0, key.to_owned())
         }
         self.commit(next)
     }

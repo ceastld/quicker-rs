@@ -639,6 +639,7 @@ fn text_picture(p: &Params, content: &str) -> Result<Bitmap> {
 thread_local! {
     // 每个窗口使用独立的消息线程，窗口过程只保留可复制的状态。
     static SELECTING: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+    static POINT_ONLY: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
     static START: std::cell::Cell<Option<POINT>> = const {std::cell::Cell::new(None)};
     static CHOSEN: std::cell::Cell<Option<RECT>> = const {std::cell::Cell::new(None)};
     static FINAL_POSITION: std::cell::Cell<Option<RECT>> = const {std::cell::Cell::new(None)};
@@ -684,7 +685,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 ReleaseCapture();
                 SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, l);
             }
-            WM_MOUSEMOVE if choosing => {
+            WM_MOUSEMOVE if choosing && !POINT_ONLY.get() => {
                 if let Some(start) = START.get() {
                     let r = ordered(start, cursor());
                     let outer = screen(true);
@@ -705,8 +706,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
             WM_LBUTTONUP if choosing => {
                 if let Some(start) = START.take() {
-                    let r = ordered(start, cursor());
-                    if r.left != r.right && r.top != r.bottom {
+                    let r = ordered(start, if POINT_ONLY.get() { start } else { cursor() });
+                    if POINT_ONLY.get() || (r.left != r.right && r.top != r.bottom) {
                         CHOSEN.set(Some(r));
                     }
                     ReleaseCapture();
@@ -773,9 +774,13 @@ fn pump(hwnd: HWND) {
     }
 }
 fn select_area() -> Result<RECT> {
+    pick(false)
+}
+pub(crate) fn pick(point: bool) -> Result<RECT> {
     thread::Builder::new()
         .name("截图选区".into())
-        .spawn(|| {
+        .spawn(move || {
+            POINT_ONLY.set(point);
             let hwnd = create_window(screen(true), WS_EX_TOOLWINDOW | WS_EX_TOPMOST, true)?;
             unsafe {
                 if SetLayeredWindowAttributes(hwnd, 0, 90, LWA_ALPHA) == 0

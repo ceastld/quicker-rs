@@ -339,6 +339,7 @@ fn start(
                                 .or(remote.action.as_ref())
                                 .cloned()
                                 .unwrap_or_else(|| Action {
+                                    uid: String::new(),
                                     name: remote.name.clone(),
                                     kind: Kind::Open,
                                     app: String::new(),

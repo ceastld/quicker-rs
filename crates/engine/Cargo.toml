@@ -40,6 +40,9 @@ rqrr = "0.10"
 kamadak-exif = "0.6"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls", "json", "query", "form"] }
 scraper = { version = "0.25", default-features = false }
+roxmltree = "0.21"
+rquickjs = {version="0.14",default-features=false,features=["std"]}
+lopdf = { version = "0.48", default-features = false }
 rusqlite = { version = "0.37", features = ["bundled","hooks","serialize","limits"] }
 
 [target.'cfg(windows)'.dependencies]

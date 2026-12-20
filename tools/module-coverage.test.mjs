@@ -53,3 +53,25 @@ test('孤立的字符串、函数和测试代码不能算作实现', () => {
   const noTest = change('crates/engine/tests/images.rs', /fn qr_unicode_roundtrip_with_quiet_zone_and_logo/, 'fn removed');
   assert.throws(()=>audit(inv,noTest),/测试证据失效/);
 });
+
+test('AI、PDF、工作簿只按真实原生分派和已验证的计算路径计入', () => {
+  for (const key of ['ai','aitext','aiclassify','aiextract','aivision','pdf','excelreadwrite']) {
+    const row=item(key);
+    assert.equal(row.status,'有实现');
+    assert.ok(['动作','用例'].includes(row.proof.kind));
+  }
+  const withoutImage=change('crates/engine/src/ai.rs', /"url"\s*:\s*image\(p\)\?/, '"url": ""');
+  assert.equal(item('aivision',withoutImage).status,'仅声明');
+  assert.equal(item('aitext',withoutImage).status,'有实现');
+  const withoutPdf=change('crates/engine/src/pdf.rs', /save_bytes\(doc,/, 'unused(doc,');
+  assert.equal(item('pdf',withoutPdf).status,'待复核');
+  const withoutExcel=change('crates/engine/src/native.rs', /self\.workbooks\s*\.execute\(/, 'self.other.execute(');
+  assert.equal(item('excelreadwrite',withoutExcel).status,'仅声明');
+});
+
+test('仅授权路径、驱动与实际脚本执行连接时记录处理逻辑',()=>{
+  for (const key of ['jsscript','inputscript','textselecttools','audiocontrol']) assert.equal(item(key).status,'有实现',key);
+  assert.equal(item('jsscript',change('crates/engine/src/script.rs', /finish\.call\(/, 'ignored.call(')).status,'仅声明');
+  assert.equal(item('audiocontrol',change('src/audio.rs', /apply\(&endpoint,/, 'ignored(&endpoint,')).status,'待复核');
+  assert.equal(item('inputscript',change('src/devices.rs',/inputscript::execute\(/,'other::execute(')).status,'仅声明');
+});

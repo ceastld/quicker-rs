@@ -107,6 +107,17 @@ pub const MODULES: &[&str] = &[
     "showwaitwin",
     "reportprogress",
     "basic-ocr",
+    "ai",
+    "aitext",
+    "aiclassify",
+    "aiextract",
+    "aivision",
+    "excelreadwrite",
+    "pdf",
+    "jsscript",
+    "inputscript",
+    "audiocontrol",
+    "textselecttools",
 ];
 
 #[derive(Debug)]
@@ -189,6 +200,32 @@ fn table<'a>(v: &'a Value, kind: &str) -> Result<Option<&'a Values>> {
 }
 
 impl Program {
+    /// 将已校验的普通动作加入调用表。常量永远不会再按表达式或变量绑定解析。
+    pub fn literal_step(name: &str, op: &str, params: Values) -> Result<Self> {
+        if !matches!(
+            op,
+            "sendkeys" | "outputtext" | "openurl" | "keyinput" | "run" | "shelloperation"
+        ) {
+            return Err(Error::invalid("不支持的普通动作"));
+        }
+        let mut step = build_step(&Value::Null, op, "1", 0)?;
+        step.args = params
+            .into_iter()
+            .map(|(key, value)| (key.to_ascii_lowercase(), Expr::Const(value)))
+            .collect();
+        Ok(Self {
+            id: String::new(),
+            name: name.to_owned(),
+            single: false,
+            root: Scope {
+                id: String::new(),
+                name: name.to_owned(),
+                vars: HashMap::new(),
+                steps: vec![step],
+                subs: vec![],
+            },
+        })
+    }
     pub fn compile(json: &str) -> Result<Self> {
         let raw = parse(json)?;
         let root = if let Some(v) = field(&raw, "itemData") {

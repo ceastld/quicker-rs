@@ -1204,6 +1204,346 @@ extend(
   },
   { rows: result("数据行", 4), firstRow: result("首行", 99), affectedRowCount: result("受影响行数", 12) },
 );
+const models = category("AI 模型", "violet", true);
+const modelHint = "在 Windows 管理器左侧的「模型设置」配置接口、模型名和密钥。此处只编辑任务。";
+const usageOutputs = {
+  model: result("实际模型"),
+  invocationId: result("调用标识"),
+  resolvedUseCaseId: result("实际任务场景"),
+  useCaseFallbackUsed: result("是否回退场景", 2),
+  finishReason: result("结束原因"),
+  ...columns(
+    {
+      inputTokens: "输入 Token",
+      outputTokens: "输出 Token",
+      cachedInputTokens: "命中缓存 Token",
+      totalTokens: "总 Token",
+    },
+    12,
+  ),
+};
+const taskSource = {
+  useCaseId: line("任务场景", "text.general"),
+  missingUseCaseBehavior: choose("场景缺失时", { UseBaseUseCase: "使用基础场景", Fail: "停止并报错" }),
+};
+const maxOutputTokens = line("输出 Token 上限（0 不设置）", 0);
+const optionalTemperature = line("温度（0–2，可留空）");
+const aiTextModes = {
+  summarize: "总结",
+  rewrite: "改写",
+  shorten: "精简",
+  expand: "扩写",
+  translate: "翻译",
+  proofread: "校对",
+  tone: "调整语气",
+  title: "生成标题",
+  keywords: "提取关键词",
+  custom: "自定义",
+};
+models(
+  "ai",
+  "AI 对话",
+  "flow",
+  {
+    prompt: line("提问"),
+    systemPrompt: line("系统提示词"),
+    historyMessages: line("历史消息（JSON 数组或变量）"),
+    globalUseCaseId: line("任务场景", "text.general"),
+    maxTokens: line("输出 Token 上限（0 不设置）", 0),
+    temperature: line("温度（0–2）", 0.2),
+    topP: line("Top P（0–1）", 1),
+    expireSeconds: line("超时秒数", 120),
+    respFormat: line("响应格式（可填 json_object）"),
+    stop: line("停止符（每行一个）"),
+    extraProps: line("附加参数（JSON）"),
+  },
+  {
+    result: result("回答", 0, "回答"),
+    historyMessages: result("更新后的消息", 4),
+    actualModel: result("实际模型"),
+    reasoningContent: result("服务返回的推理内容"),
+    rawResponse: result("原始响应"),
+    invocationId: result("调用标识"),
+    finishReason: result("结束原因"),
+    ...columns(
+      { promptTokens: "提示 Token", completionTokens: "响应 Token", totalTokens: "总 Token" },
+      12,
+    ),
+  },
+);
+models(
+  "aitext",
+  "AI 文本处理",
+  "text",
+  {
+    operation: choose("任务", aiTextModes),
+    text: line("原文"),
+    targetLanguage: line("目标语言", "中文"),
+    instructions: line("补充要求"),
+    systemPrompt: line("完整系统提示词"),
+    temperature: optionalTemperature,
+    maxOutputTokens,
+    ...taskSource,
+  },
+  { result: result("生成结果", 0, "生成结果"), ...usageOutputs },
+);
+models(
+  "aiclassify",
+  "AI 文本分类",
+  "filter",
+  {
+    text: line("待分类文本"),
+    categories: line("分类（每行 键=说明）", "Task=待办事项\nOther=其他"),
+    defaultKey: line("未知分类时使用的键"),
+    instructions: line("判断标准"),
+    maxOutputTokens: line("输出 Token 上限", 512),
+    ...taskSource,
+  },
+  {
+    categoryKey: result("分类键", 0, "分类键"),
+    reason: result("分类理由"),
+    resultJson: result("结果 JSON"),
+    usedDefaultKey: result("是否使用默认键", 2),
+    ...usageOutputs,
+  },
+);
+models(
+  "aiextract",
+  "AI 结构化提取",
+  "code",
+  {
+    text: line("原始材料"),
+    jsonSchema: line(
+      "字段定义（JSON Schema）",
+      JSON.stringify(
+        {
+          type: "object",
+          properties: { name: { type: "string" } },
+          required: ["name"],
+          additionalProperties: false,
+        },
+        null,
+        2,
+      ),
+    ),
+    instructions: line("提取要求"),
+    maxOutputTokens,
+    ...taskSource,
+  },
+  { resultObject: result("结果对象", 10, "提取字段"), resultJson: result("结果 JSON"), ...usageOutputs },
+);
+models(
+  "aivision",
+  "AI 图片理解",
+  "select",
+  {
+    image: bitmap("图片变量"),
+    question: line("问题"),
+    contextText: line("背景材料"),
+    systemPrompt: line("系统提示词"),
+    temperature: optionalTemperature,
+    maxOutputTokens,
+    ...taskSource,
+    useCaseId: line("任务场景", "image.understanding"),
+  },
+  { result: result("回答", 0, "图片回答"), ...usageOutputs },
+);
+const documentSteps = category("表格与文档", "teal", true);
+const excelActions = {
+  load: "打开工作簿",
+  newWorkbook: "新建工作簿",
+  save: "另存为",
+  getSheet: "获取工作表",
+  createSheet: "创建工作表",
+  getRow: "获取行信息",
+  getCellByValue: "按值查找",
+  getCell: "读取单元格",
+  setCell: "写入单元格",
+  writeData: "写入表格",
+  mergeCells: "合并单元格",
+  freezePane: "冻结窗格",
+  autoFilter: "设置自动筛选",
+  readData: "批量提取",
+  batchReplace: "批量替换",
+};
+const pdfActions = {
+  readInfo: "读取信息",
+  merge: "合并",
+  split: "拆成单页",
+  keepSequence: "按顺序提取页面",
+  delete: "移除指定页",
+  rotatePages: "旋转页面",
+  createBlank: "新建空白文档",
+  imagesToPdf: "图片转 PDF",
+  setInfoField: "修改文档信息",
+};
+documentSteps(
+  "excelreadwrite",
+  "Excel 读写",
+  "list",
+  {
+    operation: choose("操作", excelActions),
+    filePath: line("文件路径（.xlsx）"),
+    workbook: binding("工作簿", "工作簿", 99),
+    worksheet: line("工作表变量（可选）"),
+    sheetName: line("工作表名称"),
+    sheetIndex: line("表名或序号（从 0 开始）"),
+    createSheetIfNotExist: bool("不存在时创建工作表"),
+    names: line("名称定义（JSON 对象）"),
+    cellAddress: line("单元格地址（如 B3）"),
+    rowIndex: line("行号（从 0 开始）", 0),
+    cellIndex: line("列号（从 0 开始）", 0),
+    cellType: choose("单元格类型", {
+      "": "自动",
+      String: "文本",
+      Numeric: "数字",
+      Boolean: "布尔",
+      Formula: "公式",
+      Blank: "清空",
+    }),
+    cellValue: line("单元格值"),
+    dataFormat: line("数据格式"),
+    cellRange: line("区域（如 A1:C3）"),
+    readDataMap: line("提取规则（每行 字段:[表名]A1）"),
+    sourceData: line("源数据（选择表格、列表或工作表变量）"),
+    columnMapping: line("列映射（每行 字段:标题）"),
+    writeTitleRow: bool("写入表头", true),
+    replaceDict: line("替换词典变量"),
+    replacePrefixSuffix: line("占位符前缀和后缀（两行）", "{{\n}}"),
+  },
+  {
+    workbook: result("工作簿", 99, "工作簿"),
+    sheet: result("工作表", 99, "工作表"),
+    worksheetNameList: result("工作表名称列表", 4),
+    ...columns(
+      {
+        numberOfSheets: "工作表数量",
+        firstRow: "首行",
+        lastRow: "末行",
+        firstCellNum: "首列",
+        lastCellNum: "末列",
+        maxColumnNum: "最大列号",
+      },
+      12,
+    ),
+    hasValue: result("是否有值", 2),
+    cellValue: result("单元格值", 99),
+    dictData: result("提取结果", 10),
+    ...columns({
+      names: "名称数据",
+      cellTextValue: "文本值",
+      cellType: "单元格类型",
+      cellFormula: "公式",
+      cellDataFormatString: "数据格式",
+      cellAddress: "单元格地址",
+    }),
+    cellAddressList: result("匹配地址列表", 4),
+  },
+);
+documentSteps(
+  "pdf",
+  "PDF 处理",
+  "layers",
+  {
+    operation: choose("操作", pdfActions),
+    pdfSource: line("PDF 路径（合并时每行一个）"),
+    imageSource: line("图片变量或路径列表"),
+    pages: line("页码（如 1,3-5、odd 或 last）", "all"),
+    pageRotation: choose("旋转角度", { 90: "90°", 180: "180°", 270: "270°" }),
+    blankPageCount: line("页数", 1),
+    pageSize: choose("页面尺寸", {
+      a4: "A4",
+      a3: "A3",
+      letter: "Letter",
+      custom: "自定义",
+      image: "使用图片尺寸（转 PDF）",
+    }),
+    orientation: choose("页面方向", { auto: "自动", portrait: "纵向", landscape: "横向" }),
+    customPageWidthMm: line("页面宽度（毫米）", 210),
+    customPageHeightMm: line("页面高度（毫米）", 297),
+    imageLayout: choose("图片布局", { contain: "完整显示", cover: "填满裁切", stretch: "拉伸" }),
+    pageMarginMm: line("页边距（毫米）", 0),
+    preventUpscale: bool("不放大小图"),
+    infoField: choose("信息字段", {
+      title: "标题",
+      author: "作者",
+      subject: "主题",
+      keywords: "关键词",
+      creator: "创建工具",
+    }),
+    infoValue: line("字段值"),
+    outputPath: line("新文件路径（.pdf）"),
+    outputFolder: line("拆分页输出目录"),
+  },
+  {
+    pageCount: result("页数", 12, "页数"),
+    documentInfo: result("文档信息", 10),
+    resultPath: result("输出路径"),
+    resultPaths: result("拆分文件列表", 4),
+  },
+);
+sysSteps(
+  "audiocontrol",
+  "音频设备",
+  "bars",
+  {
+    operation: choose("操作", {
+      GetOutputDeviceList: "列出输出设备",
+      GetOutputDefaultDevice: "默认输出设备",
+      GetInputDeviceList: "列出输入设备",
+      GetInputDefaultDevice: "默认输入设备",
+      GetDeviceById: "查询设备",
+      SetDeviceMute: "设置静音",
+      SetDeviceVolume: "调节音量",
+    }),
+    id: line("设备 ID"),
+    mute: choose("静音设置", { true: "静音", false: "取消静音", toggle: "切换静音" }),
+    volume: line("音量（0–1）", 0.1),
+    returnAll: bool("包括非活动设备"),
+  },
+  {
+    deviceList: result("设备列表", 4, "音频设备"),
+    deviceId: result("设备 ID"),
+    deviceName: result("设备名称"),
+    deviceState: result("设备状态"),
+    mute: result("是否静音", 2),
+    volume: result("当前音量", 1),
+    isPlaying: result("是否播放", 2),
+    masterPeakValue: result("实时峰值", 1),
+    deviceObject: result("设备信息", 99),
+    deviceObjectList: result("全部设备信息", 4),
+  },
+);
+inputSteps("inputscript", "模拟输入脚本", "keyboard", { data: line("输入指令（每行一条）") });
+dialogSteps(
+  "textselecttools",
+  "文本选择工具",
+  "select",
+  {
+    operation: choose("选择器", {
+      SelectSingleFile: "文件",
+      SelectMultiFile: "多个文件",
+      SelectSingleFolder: "文件夹",
+      SelectSavePath: "保存路径",
+      SelectProcessPath: "进程路径",
+      SelectProcessName: "进程名",
+      SelectWindowHandle: "窗口句柄",
+      SelectLocationPoint: "屏幕坐标",
+    }),
+    currValue: line("当前值"),
+  },
+  { output: result("选择结果", 0, "选择内容") },
+);
+const scripts = category("本地脚本", "amber", true);
+scripts(
+  "jsscript",
+  "JavaScript 脚本",
+  "code",
+  {
+    script: line("脚本内容", 'function exec() {\n  log("已执行");\n  return 0;\n}'),
+  },
+  { return: result("返回值", 12, "脚本返回值") },
+);
 for (const key of [
   ...desktopOnly,
   "assign",
@@ -1221,7 +1561,75 @@ for (const key of [
 }
 
 // 模式切换保留原始字段，只收起当前不适用的控件。
+const sheetActions =
+  "getRow getCellByValue getCell setCell writeData mergeCells freezePane autoFilter readData batchReplace";
 const fieldModes = {
+  audiocontrol: [
+    "operation",
+    {
+      id: "GetDeviceById SetDeviceMute SetDeviceVolume",
+      mute: "SetDeviceMute",
+      volume: "SetDeviceVolume",
+      returnAll: "GetOutputDeviceList GetInputDeviceList",
+    },
+  ],
+  aitext: [
+    "operation",
+    {
+      targetLanguage: "translate",
+      systemPrompt: "custom",
+      instructions: Object.keys(aiTextModes)
+        .filter((k) => k !== "custom")
+        .join(" "),
+    },
+  ],
+  excelreadwrite: [
+    "operation",
+    {
+      filePath: "load save readData",
+      names: "newWorkbook",
+      workbook: "save getSheet createSheet " + sheetActions,
+      worksheet: sheetActions,
+      sheetIndex: "getSheet " + sheetActions,
+      sheetName: "newWorkbook createSheet getSheet",
+      createSheetIfNotExist: "getSheet",
+      readDataMap: "readData",
+      cellAddress: "getCell setCell freezePane writeData",
+      rowIndex: "getRow getCell setCell freezePane writeData",
+      cellIndex: "getCell setCell freezePane writeData",
+      cellRange: "mergeCells autoFilter",
+      cellValue: "getCellByValue setCell",
+      cellType: "setCell",
+      dataFormat: "setCell",
+      sourceData: "writeData",
+      columnMapping: "writeData",
+      writeTitleRow: "writeData",
+      replaceDict: "batchReplace",
+      replacePrefixSuffix: "batchReplace",
+    },
+  ],
+  pdf: [
+    "operation",
+    {
+      pdfSource: "readInfo merge split keepSequence delete rotatePages setInfoField",
+      imageSource: "imagesToPdf",
+      pages: "split keepSequence delete rotatePages",
+      pageRotation: "rotatePages",
+      blankPageCount: "createBlank",
+      pageSize: "createBlank imagesToPdf",
+      orientation: "createBlank imagesToPdf",
+      customPageWidthMm: "createBlank imagesToPdf",
+      customPageHeightMm: "createBlank imagesToPdf",
+      imageLayout: "imagesToPdf",
+      pageMarginMm: "imagesToPdf",
+      preventUpscale: "imagesToPdf",
+      infoField: "setInfoField",
+      infoValue: "setInfoField",
+      outputFolder: "split",
+      outputPath: "merge keepSequence delete rotatePages createBlank imagesToPdf setInfoField",
+    },
+  ],
+
   listoperations: ["type", { pos: "getAt setAt removeAt", item: "append remove setAt indexOf" }],
   dictoperations: [
     "type",
@@ -1318,12 +1726,30 @@ const fieldModes = {
   windowoperations: ["type", { x: "move", y: "move", width: "move", height: "move", showCmd: "show" }],
 };
 function applies(step, key) {
+  if (
+    op(step) === "pdf" &&
+    ["customPageWidthMm", "customPageHeightMm"].includes(key) &&
+    unwrap(param(step.inputParams, "pageSize")) !== "custom"
+  )
+    return false;
   const rule = fieldModes[op(step)];
   if (!rule || !Object.hasOwn(rule[1], key)) return true;
   const value = param(step.inputParams, rule[0]) ?? spec(step)[3][rule[0]][1];
   return value?.varKey || rule[1][key].split(" ").includes(String(unwrap(value)));
 }
 const instructions = {
+  jsscript: "使用 exec() 作为入口。仅开放 quickerGetVar、quickerSetVar、log 和 alert，不提供 CLR 访问。",
+  inputscript:
+    "每行写一条命令，例如 input:Hello、delay:100、hotkey:ctrl+shift+s 或 moveto:50%,50%。仅在确认目标窗口后触发。",
+  audiocontrol: "音量用 0 到 1 的小数表示。调节前可查询默认设备，获取其设备 ID。",
+  ai: modelHint,
+  aitext: modelHint,
+  aiclassify: modelHint,
+  aiextract: modelHint,
+  aivision: modelHint,
+  pdf: "页码从 1 开始。仅处理未加密文档，输出必须使用新文件名。",
+  excelreadwrite:
+    "仅支持 .xlsx。请先打开工作簿，或新建并填写首张表名。可在同一次运行中传递工作簿，另存为时使用新文件名。",
   "basic-ocr":
     "请先添加截图、读取剪贴板图片或读取图片文件的步骤。识别仅使用本机已安装的 Windows 语言包。",
   subprogram: "从主流程调用已定义的子程序，输入和输出随子程序变量声明更新。",
@@ -1337,3 +1763,31 @@ const instructions = {
   enc: "密钥请绑定到运行时输入变量。常量会随动作导出。",
   form: "每个字段包含 key 和 title。变量模式的 key 应与动作变量同名。",
 };
+
+function outputApplies(s, key) {
+  const mode = unwrap(param(s.inputParams, "operation"));
+  if (!mode || key === "isSuccess" || key === "errorMessage") return true;
+  if (op(s) === "audiocontrol") {
+    const list = mode === "GetOutputDeviceList" || mode === "GetInputDeviceList";
+    return list === (key === "deviceList" || key === "deviceObjectList");
+  }
+  if (op(s) === "pdf") {
+    if (key === "pageCount") return true;
+    return (
+      key === (mode === "readInfo" ? "documentInfo" : mode === "split" ? "resultPaths" : "resultPath")
+    );
+  }
+  if (op(s) !== "excelreadwrite") return true;
+  const summary = ["firstRow", "lastRow", "firstCellNum", "lastCellNum", "maxColumnNum"];
+  if (["load", "getSheet", "createSheet", "newWorkbook"].includes(mode))
+    return [...summary, "workbook", "sheet", "worksheetNameList", "numberOfSheets", "names"].includes(
+      key,
+    );
+  if (mode === "getRow") return summary.includes(key);
+  if (mode === "readData") return key === "dictData";
+  if (mode === "getCellByValue") return ["hasValue", "cellAddress", "cellAddressList"].includes(key);
+  return (
+    ["getCell", "setCell"].includes(mode) &&
+    (key === "hasValue" || (key.startsWith("cell") && key !== "cellAddressList"))
+  );
+}

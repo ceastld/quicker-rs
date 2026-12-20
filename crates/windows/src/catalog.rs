@@ -20,6 +20,7 @@ impl Plan {
         target: Target,
         owner: isize,
         options: Options,
+        profile: Option<&Path>,
     ) -> Result<usize, String> {
         match self {
             Self::Panel => Err("面板必须由界面线程调度".into()),
@@ -38,8 +39,8 @@ impl Plan {
             }
             Self::Flow(engine, id) => {
                 let opt = Options { param, ..options };
-                let report =
-                    flow::run_with(&engine, &id, target, owner, &opt).map_err(|e| e.to_string())?;
+                let report = flow::run_with_profile(&engine, &id, target, owner, &opt, profile)
+                    .map_err(|e| e.to_string())?;
                 if let Some(e) = report.warnings.first() {
                     return Err(format!(
                         "执行完成，有 {} 条警告 · {e}",
@@ -59,6 +60,7 @@ pub struct Choice {
 }
 
 pub struct Catalog {
+    pub local: Option<quicker_windows::config::Config>,
     profile: Option<std::path::PathBuf>,
     file_apps: HashMap<String, Vec<String>>,
     pub list: Vec<Choice>,
@@ -75,6 +77,7 @@ impl Catalog {
             .expect("内置动作格式");
         engine.register("ready", p).unwrap();
         let mut c = Self {
+            local: None,
             profile: profile.map(Path::to_path_buf),
             file_apps: HashMap::new(),
             list: Vec::new(),
@@ -123,24 +126,26 @@ impl Catalog {
         let source = profile
             .map(|p| p.join("actions.json"))
             .filter(|p| p.exists());
-        let raw = source
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .unwrap_or_else(|| quicker_windows::config::DEFAULT.to_owned());
+        let raw = match source {
+            Some(p) => std::fs::read_to_string(p).unwrap_or_default(),
+            None => quicker_windows::config::DEFAULT.to_owned(),
+        };
         if let Ok(local) = quicker_windows::config::Config::parse(&raw) {
-            use sha2::{Digest, Sha256};
+            c.local = Some(local.clone());
             for item in local.actions {
                 if item.kind == Kind::Flow {
-                    c.file(&item.value);
+                    let i = c.file(&item.value);
+                    c.list[i].title = item.name;
+                    if !item.alias.is_empty() {
+                        c.list[i].detail.push_str(&format!("  {}", item.alias));
+                    }
                     c.file_apps
                         .entry(format!("file:{}", item.value))
                         .or_default()
                         .push(item.app);
                     continue;
                 }
-                let key = format!(
-                    "local:{:x}",
-                    Sha256::digest(serde_json::to_vec(&item).unwrap())
-                );
+                let key = item.key();
                 if c.get(&key).is_some() {
                     continue;
                 }
@@ -203,11 +208,21 @@ impl Catalog {
                 .any(|name| name.is_empty() || name.eq_ignore_ascii_case(app))
         })
     }
+    pub fn matches_app(&self, key: &str, app: &str) -> bool {
+        match self.get(key).and_then(|c| c.plan.as_ref()) {
+            Some(Plan::Basic(a)) => a.app.is_empty() || a.app.eq_ignore_ascii_case(app),
+            Some(Plan::Flow(..)) => self.file_matches(key, app),
+            Some(Plan::Panel) => true,
+            None => false,
+        }
+    }
     pub fn active(&self, cfg: &Config) -> Vec<(Trigger, String)> {
         cfg.bindings
             .iter()
             .filter_map(|b| {
-                self.get(&b.target)?.plan.as_ref()?;
+                if !self.matches_app(&b.target, &b.app) {
+                    return None;
+                }
                 Some((Trigger::parse(&b.trigger).ok()?, b.trigger.clone()))
             })
             .collect()
@@ -232,6 +247,9 @@ impl Catalog {
             .get(&app.to_ascii_lowercase())
             .or_else(|| by_app.get(""))?;
         let b = cfg.bindings.get(*i)?;
+        if !self.matches_app(&b.target, app) || !self.matches_app(&b.target, &b.app) {
+            return None;
+        }
         let c = self.get(&b.target)?;
         c.plan.as_ref()?;
         Some((c, b.param.clone()))
@@ -244,6 +262,7 @@ mod tests {
     #[test]
     fn canceled_basic_plan_never_reaches_desktop() {
         let action = Action {
+            uid: String::new(),
             name: "测试".into(),
             alias: String::new(),
             app: String::new(),
@@ -253,7 +272,7 @@ mod tests {
         let opts = Options::default();
         opts.cancel
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        let result = Plan::Basic(action).run(String::new(), Target::default(), 0, opts);
+        let result = Plan::Basic(action).run(String::new(), Target::default(), 0, opts, None);
         assert_eq!(result.unwrap_err(), "动作已取消");
     }
 }

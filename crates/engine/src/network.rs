@@ -40,7 +40,7 @@ pub(crate) fn pairs(v: &Value, sep: char) -> Result<Values> {
         })
         .collect()
 }
-fn receive(
+pub(crate) fn receive(
     req: reqwest::RequestBuilder,
     download: bool,
     control: &Control,

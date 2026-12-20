@@ -1,0 +1,193 @@
+{
+  "id": "pdf-workflow",
+  "operationType": "xAction",
+  "presentation": {
+    "title": "创建三页 PDF 并校验第二页旋转角度"
+  },
+  "operationPayload": {
+    "variables": [
+      {
+        "key": "源文件名",
+        "type": 0,
+        "defaultValue": "demo-pages.pdf"
+      },
+      {
+        "key": "目标文件名",
+        "type": 0,
+        "defaultValue": "demo-rotated.pdf"
+      },
+      {
+        "key": "目标已存在",
+        "type": 2
+      },
+      {
+        "key": "源文件",
+        "type": 0,
+        "isOutput": true
+      },
+      {
+        "key": "旋转文件",
+        "type": 0,
+        "isOutput": true
+      },
+      {
+        "key": "文档信息",
+        "type": 10
+      },
+      {
+        "key": "页数",
+        "type": 12,
+        "isOutput": true
+      },
+      {
+        "key": "第一页角度",
+        "type": 12,
+        "isOutput": true
+      },
+      {
+        "key": "第二页角度",
+        "type": 12,
+        "isOutput": true
+      },
+      {
+        "key": "第三页角度",
+        "type": 12,
+        "isOutput": true
+      },
+      {
+        "key": "校验通过",
+        "type": 2,
+        "isOutput": true
+      }
+    ],
+    "steps": [
+      {
+        "stepRunnerKey": "sys:checkpathexists",
+        "inputParams": {
+          "path": {
+            "varKey": "目标文件名"
+          }
+        },
+        "outputParams": {
+          "isExists": "目标已存在"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:if",
+        "inputParams": {
+          "condition": {
+            "varKey": "目标已存在"
+          }
+        },
+        "ifSteps": [
+          {
+            "stepRunnerKey": "sys:stop",
+            "inputParams": {
+              "isError": true,
+              "return": "目标 PDF 已存在，请使用新目录"
+            }
+          }
+        ]
+      },
+      {
+        "stepRunnerKey": "sys:pdf",
+        "inputParams": {
+          "operation": "createBlank",
+          "outputPath": {
+            "varKey": "源文件名"
+          },
+          "blankPageCount": 3,
+          "pageSize": "a4",
+          "orientation": "portrait",
+          "overwrite": false
+        },
+        "outputParams": {
+          "resultPath": "源文件"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:pdf",
+        "inputParams": {
+          "operation": "rotatePages",
+          "pdfSource": {
+            "varKey": "源文件"
+          },
+          "pages": "2",
+          "pageRotation": "90",
+          "outputPath": {
+            "varKey": "目标文件名"
+          },
+          "overwrite": false
+        },
+        "outputParams": {
+          "resultPath": "旋转文件"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:pdf",
+        "inputParams": {
+          "operation": "readInfo",
+          "pdfSource": {
+            "varKey": "旋转文件"
+          }
+        },
+        "outputParams": {
+          "documentInfo": "文档信息",
+          "pageCount": "页数"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:jsonextract",
+        "inputParams": {
+          "data": {
+            "varKey": "文档信息"
+          },
+          "p0": "pages[0].rotationDegrees",
+          "p1": "pages[1].rotationDegrees",
+          "p2": "pages[2].rotationDegrees"
+        },
+        "outputParams": {
+          "v0": "第一页角度",
+          "v1": "第二页角度",
+          "v2": "第三页角度"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:assign",
+        "inputParams": {
+          "input": "$={页数} == 3 && {第一页角度} == 0 && {第二页角度} == 90 && {第三页角度} == 0"
+        },
+        "outputParams": {
+          "output": "校验通过"
+        }
+      },
+      {
+        "stepRunnerKey": "sys:if",
+        "inputParams": {
+          "condition": {
+            "varKey": "校验通过"
+          }
+        },
+        "ifSteps": [
+          {
+            "stepRunnerKey": "sys:stop",
+            "inputParams": {
+              "return": {
+                "varKey": "旋转文件"
+              }
+            }
+          }
+        ],
+        "elseSteps": [
+          {
+            "stepRunnerKey": "sys:stop",
+            "inputParams": {
+              "isError": true,
+              "return": "回读的 PDF 页数或旋转角度不符合预期"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

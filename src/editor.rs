@@ -127,6 +127,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             IDOK => {
                 let mut a = Action {
+                    uid: String::new(),
                     name: read(hwnd, NAME).trim().into(),
                     kind: kind(hwnd),
                     value: read(hwnd, VALUE).replace("\r\n", "\n"),

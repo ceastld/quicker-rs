@@ -61,8 +61,13 @@ fn pid(hwnd: HWND) -> u32 {
 
 impl Target {
     pub fn current() -> Self {
+        Self::from_window(unsafe { GetForegroundWindow() })
+    }
+    pub(crate) fn at_point(point: POINT) -> Self {
+        unsafe { Self::from_window(GetAncestor(WindowFromPoint(point), GA_ROOT)) }
+    }
+    fn from_window(hwnd: HWND) -> Self {
         unsafe {
-            let hwnd = GetForegroundWindow();
             let pid = pid(hwnd);
             let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             let mut app = String::new();

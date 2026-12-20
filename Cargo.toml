@@ -5,10 +5,10 @@ resolver = "3"
 
 [package]
 name = "quicker-rs"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.95"
-description = "面向 Windows 的可配置快捷动作面板，使用 Rust 与 GPUI 编写"
+description = "Windows 本地动作执行引擎、GPUI 快捷面板和动作管理器"
 license = "MIT"
 repository = "https://github.com/ceastld/quicker-rs"
 publish = false

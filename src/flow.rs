@@ -1,4 +1,4 @@
-//! 组合动作的 Windows 宿主。只接受引擎定义的能力，不执行下载的脚本。
+//! 组合动作的 Windows 宿主。文件、网络、模型和受限 JavaScript 分别在运行时授权。
 use crate::{
     config::{Action, Kind},
     desktop::{self, Target},
@@ -9,6 +9,8 @@ use std::{thread, time::Duration};
 use windows_sys::Win32::UI::Shell::*;
 
 struct WindowsHost {
+    js_allowed: bool,
+    profile: Option<std::path::PathBuf>,
     target: Target,
     original: Target,
     owner: isize,
@@ -48,9 +50,22 @@ impl WindowsHost {
         runner: &str,
         p: &quicker_engine::Values,
     ) -> Result<quicker_engine::Values> {
-        use quicker_engine::{Value, Values};
+        use quicker_engine::Value;
         let s = |name: &str| p.get(name).and_then(Value::as_str).unwrap_or("");
         let web = matches!(runner, "http" | "download");
+        if matches!(
+            runner,
+            "ai" | "aitext" | "aiclassify" | "aiextract" | "aivision"
+        ) && self.resources.ai.is_none()
+        {
+            let dir = self
+                .profile
+                .as_deref()
+                .ok_or_else(|| Error::new("PERMISSION", "请通过常驻执行器调用本地配置的模型"))?;
+            let settings = crate::model_profile::configured(dir)?;
+            self.confirm("Quicker RS · 模型授权",&format!("本次动作可向以下模型发送文本或图片。请确认数据可以发送，服务可能收费。\n\n服务　{}\n模型　{}\n\n仅本次动作有效。",settings.origin(),settings.model()))?;
+            self.resources.enable_ai(settings);
+        }
         if web {
             let origin = quicker_engine::native::origin(s("url"))?;
             if !self.resources.allowed(&origin) {
@@ -58,21 +73,32 @@ impl WindowsHost {
                 self.resources.allow_origin(&origin)?;
             }
         }
-        let write = matches!(
-            runner,
-            "writetextfile" | "writeimagefile" | "zip" | "download"
-        ) || (runner == "imgprocess" && s("type") == "GenerateIco")
+        let (excel_read, excel_write) = if runner == "excelreadwrite" {
+            quicker_engine::native::Resources::excel_access(p)
+        } else {
+            (false, false)
+        };
+        let write = excel_write
+            || (runner == "pdf" && s("operation") != "readInfo")
+            || matches!(
+                runner,
+                "writetextfile" | "writeimagefile" | "zip" | "download"
+            )
+            || (runner == "imgprocess" && s("type") == "GenerateIco")
             || (runner == "fileoperation" && !matches!(s("type"), "enumFiles" | "enumDirs"))
             || (runner == "http" && s("resulttype") == "File");
-        let read = matches!(
-            runner,
-            "readfile"
-                | "checkpathexists"
-                | "filesystemwatch"
-                | "fileoperation"
-                | "dependencycheck"
-        ) || (runner == "dboperation"
-            && quicker_engine::native::Resources::needs_database_root(p))
+        let read = excel_read
+            || runner == "pdf"
+            || matches!(
+                runner,
+                "readfile"
+                    | "checkpathexists"
+                    | "filesystemwatch"
+                    | "fileoperation"
+                    | "dependencycheck"
+            )
+            || (runner == "dboperation"
+                && quicker_engine::native::Resources::needs_database_root(p))
             || (runner == "imageinfo" && s("sourcetype") == "file")
             || (matches!(
                 runner,
@@ -81,7 +107,20 @@ impl WindowsHost {
                 let v = s(k);
                 !v.starts_with("data:") && v.contains(['.', ':', '\\'])
             }));
-        if (read || write) && self.resources.root.is_none() {
+        if read || write {
+            self.workspace()?;
+        }
+        if write && !self.resources.writable {
+            let root = self.resources.root.as_ref().unwrap().display();
+            self.confirm("Quicker RS · 写入授权",&format!("本次动作需要在以下目录及其子目录内新建、修改或移动文件。\n\n{root}\n\n请确认动作和目录可信。"))?;
+            self.resources.writable = true;
+        }
+        self.resources.check()?;
+        self.resources.execute(runner, p)
+    }
+    fn workspace(&mut self) -> Result<()> {
+        use quicker_engine::{Value, Values};
+        if self.resources.root.is_none() {
             let prompt = "授权本次动作读取所选文件夹及其子目录。请选择范围最小的工作目录。";
             let params = Values::from_iter([("prompt".into(), prompt.into())]);
             let selected = crate::interaction::execute("selectfolder", &params, &self.target)?;
@@ -93,18 +132,13 @@ impl WindowsHost {
                 .ok_or_else(|| Error::new("CANCELLED", "未选择目录"))?;
             self.resources.root = Some(dir.into());
         }
-        if write && !self.resources.writable {
-            let root = self.resources.root.as_ref().unwrap().display();
-            self.confirm("Quicker RS · 写入授权",&format!("本次动作需要在以下目录及其子目录内新建、修改或移动文件。\n\n{root}\n\n请确认动作和目录可信。"))?;
-            self.resources.writable = true;
-        }
-        self.resources.check()?;
-        self.resources.execute(runner, p)
+        Ok(())
     }
     fn input(&self, kind: Kind, value: String) -> Result<()> {
         self.resources.check()?;
         self.target
             .run(Action {
+                uid: String::new(),
                 name: "组合动作".into(),
                 alias: String::new(),
                 app: String::new(),
@@ -161,8 +195,23 @@ impl Host for WindowsHost {
         self.resources.check()?;
         match runner {
             "basic-ocr" => crate::ocr::execute(inputs),
+            "jsscript" => {
+                if !self.js_allowed {
+                    self.confirm("Quicker RS · 执行脚本","允许此动作执行 JavaScript，读取和修改动作变量？\n\n脚本输出可供后续步骤使用。请确认已检查动作来源和脚本内容。仅限本次运行。")?;
+                    self.js_allowed = true;
+                }
+                Ok(Default::default())
+            }
+            "audiocontrol" => crate::audio::execute(inputs),
             "dependencycheck" => self.resource(runner, inputs),
             "quickeroperations" => window_command(self.owner, inputs),
+            "inputscript" => {
+                if crate::devices::needs_input_root(inputs) {
+                    self.workspace()?;
+                }
+                self.devices.set_input_root(self.resources.root.as_deref());
+                self.devices.execute(runner, inputs, &self.target)
+            }
             "keyinput" | "keyoperation" | "waitkeyboard" | "mouse" | "filetoclipboard"
             | "getselectedfiles" | "getexplorerpath" => {
                 self.devices.execute(runner, inputs, &self.target)
@@ -240,10 +289,13 @@ impl Host for WindowsHost {
                 }
                 crate::pictures::execute(runner, &adapted, &self.target)
             }
-            "userinput" | "select" | "showtext" | "selectfile" | "selectfolder" | "managelist"
-            | "showmenu" | "form" => crate::interaction::execute(runner, inputs, &self.target),
-            "fileoperation" | "checkpathexists" | "readfile" | "writetextfile" | "zip"
-            | "filesystemwatch" | "htmlextract" | "http" | "download" | "dboperation"
+            "textselecttools" | "userinput" | "select" | "showtext" | "selectfile"
+            | "selectfolder" | "managelist" | "showmenu" | "form" => {
+                crate::interaction::execute(runner, inputs, &self.target)
+            }
+            "ai" | "aitext" | "aiclassify" | "aiextract" | "aivision" | "excelreadwrite"
+            | "pdf" | "fileoperation" | "checkpathexists" | "readfile" | "writetextfile"
+            | "zip" | "filesystemwatch" | "htmlextract" | "http" | "download" | "dboperation"
             | "imageinfo" | "imgtobase64" | "imgprocess" | "createqrcode" | "readqrcode"
             | "writeimagefile" => self.resource(runner, inputs),
             _ => crate::system_steps::execute(runner, inputs, &self.target),
@@ -300,9 +352,19 @@ impl Host for WindowsHost {
             }
             Event::Log { .. } => Ok(()),
             Event::SendKeys { keys } => {
-                let chord = next::sendkeys(keys)
-                    .ok_or_else(|| Error::step("仅支持单组 SendKeys 快捷键"))?;
-                self.input(Kind::Keys, chord)
+                if let Some(chord) = next::sendkeys(keys) {
+                    return self.input(Kind::Keys, chord);
+                }
+                if keys.contains(['\r', '\n', '\0']) {
+                    return Err(Error::step("SendKeys 多行内容请用 {ENTER} 表示换行"));
+                }
+                let p = quicker_engine::Values::from_iter([(
+                    "data".into(),
+                    format!("sendkeys:{keys}").into(),
+                )]);
+                self.devices
+                    .execute("inputscript", &p, &self.target)
+                    .map(|_| ())
             }
             Event::OpenUrl { url } => {
                 if !matches!(reqwest::Url::parse(url),Ok(u) if matches!(u.scheme(),"http"|"https"))
@@ -310,6 +372,7 @@ impl Host for WindowsHost {
                     return Err(Error::step("仅允许 HTTP(S) 网址"));
                 }
                 let action = Action {
+                    uid: String::new(),
                     name: "组合动作".into(),
                     kind: Kind::Open,
                     value: url.clone(),
@@ -334,7 +397,19 @@ pub fn run_with(
     owner: isize,
     opts: &Options,
 ) -> Result<quicker_engine::Report> {
+    run_with_profile(engine, id, target, owner, opts, None)
+}
+pub fn run_with_profile(
+    engine: &Engine,
+    id: &str,
+    target: Target,
+    owner: isize,
+    opts: &Options,
+    profile: Option<&std::path::Path>,
+) -> Result<quicker_engine::Report> {
     let mut host = WindowsHost {
+        js_allowed: false,
+        profile: profile.map(std::path::Path::to_owned),
         original: target.clone(),
         target,
         owner,

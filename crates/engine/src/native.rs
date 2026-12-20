@@ -44,10 +44,13 @@ impl Control {
 
 #[derive(Default)]
 pub struct Resources {
+    pub ai: Option<crate::ai::AiConfig>,
+    ai_origin: Option<String>,
     pub root: Option<PathBuf>,
     pub writable: bool,
     origins: Vec<String>,
     memory: Option<rusqlite::Connection>,
+    workbooks: crate::excel::Session,
     control: Control,
 }
 impl Resources {
@@ -63,8 +66,29 @@ impl Resources {
     pub fn check(&self) -> Result<()> {
         self.control.check()
     }
+    /// 桌面确认只授权配置好的模型。通用 HTTP 和下载仍需单独授权来源。
+    pub fn enable_ai(&mut self, config: crate::ai::AiConfig) {
+        self.ai_origin = Some(config.origin().to_owned());
+        self.ai = Some(config);
+    }
     pub fn needs_database_root(inputs: &Values) -> bool {
         !database::file(inputs).is_empty()
+    }
+    /// 返回 (需要工作区, 需要写入授权)，纯内存工作簿操作不访问磁盘。
+    pub fn excel_access(inputs: &Values) -> (bool, bool) {
+        match inputs.get("operation").and_then(crate::Value::as_str) {
+            Some("save") => (true, true),
+            Some("load") => (true, false),
+            Some("readData")
+                if inputs
+                    .get("filepath")
+                    .and_then(crate::Value::as_str)
+                    .is_some_and(|s| !s.is_empty()) =>
+            {
+                (true, false)
+            }
+            _ => (false, false),
+        }
     }
     pub fn allow_origin(&mut self, s: &str) -> Result<()> {
         let key = origin(s)?;
@@ -85,6 +109,19 @@ impl Resources {
     fn dispatch(&mut self, runner: &str, inputs: &Values) -> Result<Values> {
         let p = Params(inputs.clone());
         match runner {
+            "ai" | "aitext" | "aiclassify" | "aiextract" | "aivision" => {
+                let origins = if self.ai_origin.is_some() {
+                    self.ai_origin.as_slice()
+                } else {
+                    &self.origins
+                };
+                crate::ai::execute(runner, &p, self.ai.as_ref(), origins, &self.control)
+            }
+            "pdf" => crate::pdf::execute(&p, self.root.as_deref(), self.writable, &self.control),
+            "excelreadwrite" => {
+                self.workbooks
+                    .execute(&p, self.root.as_deref(), self.writable, &self.control)
+            }
             "htmlextract" => network::extract(&p),
             "http" | "download" => network::request(
                 &p,
@@ -137,5 +174,45 @@ impl Resources {
                 format!("{runner} 需要 Windows 宿主"),
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn enabling_model_keeps_http_and_download_separate() {
+        let url = "https://model.example.test/v1/chat/completions";
+        let config = crate::ai::AiConfig::new(url, "test-model", "").unwrap();
+        let mut resources = Resources {
+            ai: Some(config.clone()),
+            ..Default::default()
+        };
+        // 使用不支持的请求模式检查授权顺序，测试期间不联网。
+        let unsupported = json!({"stream":true});
+        let params = unsupported.as_object().unwrap();
+        assert_eq!(
+            resources.execute("ai", params).unwrap_err().code,
+            "PERMISSION"
+        );
+        resources.enable_ai(config.clone());
+        assert_eq!(
+            resources.execute("ai", params).unwrap_err().code,
+            "INVALID_INPUT"
+        );
+        assert!(!resources.allowed(config.origin()));
+        for kind in ["http", "download"] {
+            let p = json!({"url":url,"skipcertverify":true});
+            assert_eq!(
+                resources
+                    .execute(kind, p.as_object().unwrap())
+                    .unwrap_err()
+                    .code,
+                "PERMISSION"
+            );
+        }
+        resources.allow_origin(config.origin()).unwrap();
+        assert!(resources.allowed(config.origin()));
     }
 }
